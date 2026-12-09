@@ -26,13 +26,6 @@
       "detect": "Brave"
     },
     {
-      "name": "Discord",
-      "category": "Browsers & Comms",
-      "wingetId": "Discord.Discord",
-      "type": "Winget",
-      "detect": "Discord"
-    },
-    {
       "name": "Microsoft Teams",
       "category": "Browsers & Comms",
       "wingetId": "Microsoft.Teams",
@@ -47,6 +40,14 @@
       "detect": "Zoom Workplace|Zoom"
     },
     {
+      "name": "Cisco Webex",
+      "category": "Browsers & Comms",
+      "wingetId": "Cisco.Webex",
+      "type": "Winget",
+      "detect": "Webex",
+      "silentArgs": "/qn /norestart ACCEPT_EULA=TRUE ALLUSERS=1"
+    },
+    {
       "name": "Slack",
       "category": "Browsers & Comms",
       "wingetId": "SlackTechnologies.Slack",
@@ -54,6 +55,20 @@
       "detect": "Slack",
       "url": "https://slack.com/ssb/download-win64",
       "silentArgs": "/silent"
+    },
+    {
+      "name": "Discord",
+      "category": "Browsers & Comms",
+      "wingetId": "Discord.Discord",
+      "type": "Winget",
+      "detect": "Discord"
+    },
+    {
+      "name": "Signal Desktop",
+      "category": "Browsers & Comms",
+      "wingetId": "OpenWhisperSystems.Signal",
+      "type": "Winget",
+      "detect": "Signal"
     },
     {
       "name": "Telegram Desktop",
@@ -68,53 +83,6 @@
       "wingetId": "Mozilla.Thunderbird",
       "type": "Winget",
       "detect": "Mozilla Thunderbird"
-    },
-    {
-      "name": "7-Zip",
-      "category": "Productivity",
-      "wingetId": "7zip.7zip",
-      "type": "Winget",
-      "detect": "7-Zip",
-      "url": "https://www.7-zip.org/a/7z2408-x64.exe",
-      "silentArgs": "/S"
-    },
-    {
-      "name": "WinRAR",
-      "category": "Productivity",
-      "wingetId": "RARLab.WinRAR",
-      "type": "Winget",
-      "detect": "WinRAR"
-    },
-    {
-      "name": "Notepad++",
-      "category": "Productivity",
-      "wingetId": "Notepad++.Notepad++",
-      "type": "Winget",
-      "detect": "Notepad++",
-      "url": "https://github.com/notepad-plus-plus/notepad-plus-plus/releases/download/v8.6.9/npp.8.6.9.Installer.x64.exe",
-      "silentArgs": "/S"
-    },
-    {
-      "name": "Adobe Acrobat Reader",
-      "category": "Productivity",
-      "wingetId": "Adobe.Acrobat.Reader.64-bit",
-      "type": "Winget",
-      "detect": "Adobe Acrobat",
-      "silentArgs": "/sAll /rs /msi EULA_ACCEPT=YES /norestart"
-    },
-    {
-      "name": "Foxit PDF Reader",
-      "category": "Productivity",
-      "wingetId": "Foxit.FoxitReader",
-      "type": "Winget",
-      "detect": "Foxit PDF Reader|Foxit Reader"
-    },
-    {
-      "name": "Adobe Creative Cloud",
-      "category": "Productivity",
-      "wingetId": "Adobe.CreativeCloud",
-      "type": "Winget",
-      "detect": "Adobe Creative Cloud"
     },
     {
       "name": "Microsoft Office (64-Bit)",
@@ -152,6 +120,57 @@
       "detect": "ONLYOFFICE"
     },
     {
+      "name": "Adobe Acrobat Reader",
+      "category": "Productivity",
+      "wingetId": "Adobe.Acrobat.Reader.64-bit",
+      "type": "Winget",
+      "detect": "Adobe Acrobat",
+      "silentArgs": "/sAll /rs /msi EULA_ACCEPT=YES /norestart"
+    },
+    {
+      "name": "Foxit PDF Reader",
+      "category": "Productivity",
+      "wingetId": "Foxit.FoxitReader",
+      "type": "Winget",
+      "detect": "Foxit PDF Reader|Foxit Reader"
+    },
+    {
+      "name": "PDF24 Creator",
+      "category": "Productivity",
+      "wingetId": "geeksoftwareGmbH.PDF24Creator",
+      "type": "Winget",
+      "detect": "PDF24 Creator|PDF24"
+    },
+    {
+      "name": "NAPS2",
+      "category": "Productivity",
+      "wingetId": "Cyanfish.NAPS2",
+      "type": "Winget",
+      "detect": "NAPS2"
+    },
+    {
+      "name": "Obsidian",
+      "category": "Productivity",
+      "wingetId": "Obsidian.Obsidian",
+      "type": "Winget",
+      "detect": "Obsidian",
+      "silentArgs": "/allusers /S"
+    },
+    {
+      "name": "7-Zip",
+      "category": "Productivity",
+      "wingetId": "7zip.7zip",
+      "type": "Winget",
+      "detect": "7-Zip"
+    },
+    {
+      "name": "WinRAR",
+      "category": "Productivity",
+      "wingetId": "RARLab.WinRAR",
+      "type": "Winget",
+      "detect": "WinRAR"
+    },
+    {
       "name": "Microsoft PowerToys",
       "category": "Productivity",
       "wingetId": "Microsoft.PowerToys",
@@ -181,110 +200,176 @@
     },
     {
       "name": "Visual Studio Code",
-      "category": "IT & Dev Tools",
+      "category": "Dev & Runtimes",
       "wingetId": "Microsoft.VisualStudioCode",
       "type": "Winget",
       "detect": "Visual Studio Code"
     },
     {
-      "name": "Git for Windows",
-      "category": "IT & Dev Tools",
-      "wingetId": "Git.Git",
+      "name": "Notepad++",
+      "category": "Dev & Runtimes",
+      "wingetId": "Notepad++.Notepad++",
       "type": "Winget",
-      "detect": "Git",
-      "url": "https://github.com/git-for-windows/git/releases/download/v2.46.0.windows.1/Git-2.46.0-64-bit.exe",
-      "silentArgs": "/VERYSILENT /NORESTART"
+      "detect": "Notepad++"
     },
     {
-      "name": "Python 3.12",
-      "category": "IT & Dev Tools",
-      "wingetId": "Python.Python.3.12",
+      "name": "Git for Windows",
+      "category": "Dev & Runtimes",
+      "wingetId": "Git.Git",
       "type": "Winget",
-      "detect": "Python 3.12"
+      "detect": "Git"
+    },
+    {
+      "name": "Windows Terminal",
+      "category": "Dev & Runtimes",
+      "wingetId": "Microsoft.WindowsTerminal",
+      "type": "Winget",
+      "detect": "Windows Terminal"
+    },
+    {
+      "name": "PowerShell 7",
+      "category": "Dev & Runtimes",
+      "wingetId": "Microsoft.PowerShell",
+      "type": "Winget",
+      "detect": "PowerShell 7"
+    },
+    {
+      "name": "Python 3.15",
+      "category": "Dev & Runtimes",
+      "wingetId": "Python.Python.3.15",
+      "type": "Winget",
+      "detect": "Python 3.15",
+      "silentArgs": "/quiet InstallAllUsers=1 PrependPath=1 Include_test=0"
     },
     {
       "name": "Node.js LTS",
-      "category": "IT & Dev Tools",
+      "category": "Dev & Runtimes",
       "wingetId": "OpenJS.NodeJS.LTS",
       "type": "Winget",
       "detect": "Node.js"
     },
     {
       "name": "Java",
-      "category": "IT & Dev Tools",
+      "category": "Dev & Runtimes",
       "wingetId": "Oracle.JavaRuntimeEnvironment",
       "type": "Winget",
       "detect": "Java 8|Java(TM)|Java Runtime Environment"
     },
     {
-      "name": "Windows Terminal",
-      "category": "IT & Dev Tools",
-      "wingetId": "Microsoft.WindowsTerminal",
+      "name": "Visual C++ Redist (x64)",
+      "category": "Dev & Runtimes",
+      "wingetId": "Microsoft.VCRedist.2015+.x64",
       "type": "Winget",
-      "detect": "Windows Terminal"
+      "detect": "Microsoft Visual C++ v14 Redistributable (x64)|Microsoft Visual C++ 2015-2022 Redistributable (x64)|Microsoft Visual C++ 2022 X64",
+      "silentArgs": "/install /quiet /norestart"
     },
     {
-      "name": "PuTTY",
-      "category": "IT & Dev Tools",
-      "wingetId": "PuTTY.PuTTY",
+      "name": ".NET Desktop Runtime 8",
+      "category": "Dev & Runtimes",
+      "wingetId": "Microsoft.DotNet.DesktopRuntime.8",
       "type": "Winget",
-      "detect": "PuTTY"
+      "detect": "Microsoft Windows Desktop Runtime - 8|Microsoft Windows Desktop Runtime 8",
+      "silentArgs": "/install /quiet /norestart"
     },
     {
-      "name": "WinSCP",
-      "category": "IT & Dev Tools",
-      "wingetId": "WinSCP.WinSCP",
+      "name": ".NET Desktop Runtime 10",
+      "category": "Dev & Runtimes",
+      "wingetId": "Microsoft.DotNet.DesktopRuntime.10",
       "type": "Winget",
-      "detect": "WinSCP"
+      "detect": "Microsoft Windows Desktop Runtime - 10|Microsoft Windows Desktop Runtime 10",
+      "silentArgs": "/install /quiet /norestart"
     },
     {
-      "name": "Wireshark",
-      "category": "IT & Dev Tools",
-      "wingetId": "WiresharkFoundation.Wireshark",
+      "name": "1Password",
+      "category": "IT, VPN & Security",
+      "wingetId": "AgileBits.1Password",
       "type": "Winget",
-      "detect": "Wireshark"
+      "detect": "1Password"
+    },
+    {
+      "name": "Malwarebytes",
+      "category": "IT, VPN & Security",
+      "wingetId": "Malwarebytes.Malwarebytes",
+      "type": "Winget",
+      "detect": "Malwarebytes"
     },
     {
       "name": "Twingate Client",
-      "category": "IT & Dev Tools",
+      "category": "IT, VPN & Security",
       "wingetId": "Twingate.Client",
       "type": "Winget",
       "detect": "Twingate"
     },
     {
       "name": "Perimeter 81 Harmony SASE",
-      "category": "IT & Dev Tools",
+      "category": "IT, VPN & Security",
       "wingetId": "Perimeter81.HarmonySASE",
       "type": "Winget",
       "detect": "Harmony SASE|Perimeter 81"
     },
     {
       "name": "Tailscale",
-      "category": "IT & Dev Tools",
+      "category": "IT, VPN & Security",
       "wingetId": "Tailscale.Tailscale",
       "type": "Winget",
       "detect": "Tailscale"
     },
     {
+      "name": "OpenVPN Connect",
+      "category": "IT, VPN & Security",
+      "wingetId": "OpenVPNTechnologies.OpenVPNConnect",
+      "type": "Winget",
+      "detect": "OpenVPN Connect"
+    },
+    {
+      "name": "WireGuard",
+      "category": "IT, VPN & Security",
+      "wingetId": "WireGuard.WireGuard",
+      "type": "Winget",
+      "detect": "WireGuard",
+      "silentArgs": "/qn /norestart DO_NOT_LAUNCH=1"
+    },
+    {
       "name": "AnyDesk",
-      "category": "IT & Dev Tools",
+      "category": "IT, VPN & Security",
       "wingetId": "AnyDeskSoftwareGmbH.AnyDesk",
       "type": "Winget",
       "detect": "AnyDesk"
     },
     {
       "name": "TeamViewer",
-      "category": "IT & Dev Tools",
+      "category": "IT, VPN & Security",
       "wingetId": "TeamViewer.TeamViewer",
       "type": "Winget",
       "detect": "TeamViewer"
     },
     {
       "name": "SyncCrest",
-      "category": "IT & Dev Tools",
+      "category": "IT, VPN & Security",
       "wingetId": "TylerHats.SyncCrest",
       "type": "Winget",
       "detect": "SyncCrest"
+    },
+    {
+      "name": "PuTTY",
+      "category": "IT, VPN & Security",
+      "wingetId": "PuTTY.PuTTY",
+      "type": "Winget",
+      "detect": "PuTTY"
+    },
+    {
+      "name": "WinSCP",
+      "category": "IT, VPN & Security",
+      "wingetId": "WinSCP.WinSCP",
+      "type": "Winget",
+      "detect": "WinSCP"
+    },
+    {
+      "name": "Wireshark",
+      "category": "IT, VPN & Security",
+      "wingetId": "WiresharkFoundation.Wireshark",
+      "type": "Winget",
+      "detect": "Wireshark"
     },
     {
       "name": "VLC Media Player",
@@ -322,6 +407,13 @@
       "detect": "HandBrake"
     },
     {
+      "name": "Adobe Creative Cloud",
+      "category": "Media & Design",
+      "wingetId": "Adobe.CreativeCloud",
+      "type": "Winget",
+      "detect": "Adobe Creative Cloud"
+    },
+    {
       "name": "GIMP",
       "category": "Media & Design",
       "wingetId": "GIMP.GIMP",
@@ -336,6 +428,13 @@
       "detect": "Inkscape"
     },
     {
+      "name": "Blender",
+      "category": "Media & Design",
+      "wingetId": "BlenderFoundation.Blender",
+      "type": "Winget",
+      "detect": "Blender"
+    },
+    {
       "name": "K-Lite Codec Pack Mega",
       "category": "Media & Design",
       "wingetId": "CodecGuide.K-LiteCodecPack.Mega",
@@ -344,21 +443,37 @@
     },
     {
       "name": "Google Drive",
-      "category": "Cloud & Gaming",
+      "category": "Cloud, Gaming & HW",
       "wingetId": "Google.Drive",
       "type": "Winget",
       "detect": "Google Drive"
     },
     {
+      "name": "Microsoft OneDrive",
+      "category": "Cloud, Gaming & HW",
+      "wingetId": "Microsoft.OneDrive",
+      "type": "Winget",
+      "detect": "Microsoft OneDrive",
+      "silentArgs": "/allusers /silent"
+    },
+    {
       "name": "Dropbox",
-      "category": "Cloud & Gaming",
+      "category": "Cloud, Gaming & HW",
       "wingetId": "Dropbox.Dropbox",
       "type": "Winget",
       "detect": "Dropbox"
     },
     {
+      "name": "Nextcloud Desktop",
+      "category": "Cloud, Gaming & HW",
+      "wingetId": "Nextcloud.NextcloudDesktop",
+      "type": "Winget",
+      "detect": "Nextcloud",
+      "silentArgs": "/qn /norestart REBOOT=ReallySuppress"
+    },
+    {
       "name": "Steam",
-      "category": "Cloud & Gaming",
+      "category": "Cloud, Gaming & HW",
       "wingetId": "Valve.Steam",
       "type": "Winget",
       "detect": "Steam",
@@ -367,46 +482,52 @@
     },
     {
       "name": "Epic Games Launcher",
-      "category": "Cloud & Gaming",
+      "category": "Cloud, Gaming & HW",
       "wingetId": "EpicGames.EpicGamesLauncher",
       "type": "Winget",
       "detect": "Epic Games Launcher"
     },
     {
       "name": "GOG Galaxy",
-      "category": "Cloud & Gaming",
+      "category": "Cloud, Gaming & HW",
       "wingetId": "GOG.Galaxy",
       "type": "Winget",
       "detect": "GOG GALAXY"
     },
     {
+      "name": "HWiNFO",
+      "category": "Cloud, Gaming & HW",
+      "wingetId": "REALiX.HWiNFO",
+      "type": "Winget",
+      "detect": "HWiNFO|HWiNFO64"
+    },
+    {
       "name": "CPUID HWMonitor",
-      "category": "Cloud & Gaming",
+      "category": "Cloud, Gaming & HW",
       "wingetId": "CPUID.HWMonitor",
       "type": "Winget",
       "detect": "CPUID HWMonitor|HWMonitor"
     },
     {
       "name": "CPUID CPU-Z",
-      "category": "Cloud & Gaming",
+      "category": "Cloud, Gaming & HW",
       "wingetId": "CPUID.CPU-Z",
       "type": "Winget",
       "detect": "CPUID CPU-Z|CPU-Z"
     },
     {
       "name": "TechPowerUp GPU-Z",
-      "category": "Cloud & Gaming",
+      "category": "Cloud, Gaming & HW",
       "wingetId": "TechPowerUp.GPU-Z",
       "type": "Winget",
       "detect": "TechPowerUp GPU-Z|GPU-Z"
     },
     {
       "name": "MSI Afterburner",
-      "category": "Cloud & Gaming",
+      "category": "Cloud, Gaming & HW",
       "wingetId": "Guru3D.Afterburner",
       "type": "Winget",
       "detect": "MSI Afterburner"
     }
   ]
 }
-
