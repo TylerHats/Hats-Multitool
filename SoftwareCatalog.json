@@ -138,6 +138,20 @@
       "detect": "LibreOffice"
     },
     {
+      "name": "EuroOffice",
+      "category": "Productivity",
+      "wingetId": "EuroOffice.DesktopEditors",
+      "type": "Winget",
+      "detect": "Euro-Office|EuroOffice"
+    },
+    {
+      "name": "OnlyOffice",
+      "category": "Productivity",
+      "wingetId": "ONLYOFFICE.DesktopEditors",
+      "type": "Winget",
+      "detect": "ONLYOFFICE"
+    },
+    {
       "name": "Microsoft PowerToys",
       "category": "Productivity",
       "wingetId": "Microsoft.PowerToys",
@@ -264,6 +278,13 @@
       "wingetId": "TeamViewer.TeamViewer",
       "type": "Winget",
       "detect": "TeamViewer"
+    },
+    {
+      "name": "SyncCrest",
+      "category": "IT & Dev Tools",
+      "wingetId": "TylerHats.SyncCrest",
+      "type": "Winget",
+      "detect": "SyncCrest"
     },
     {
       "name": "VLC Media Player",
