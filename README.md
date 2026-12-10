@@ -51,7 +51,13 @@ Open PowerShell as Administrator and run:
 irm mt.htsth.app | iex
 ```
 > [!NOTE]
+> PowerShell is used **only as a launcher**: `OneLineRun.ps1` downloads the release EXE. Hat's Multitool itself is a compiled C# application on .NET Framework 4.8 (WinForms), not a PowerShell script.
+
+> [!NOTE]
 > The PowerShell one-liner automatically runs the program in **temporary mode** (`--cleanup-on-exit`). It downloads the latest signed release directly into your Downloads folder and launches it. Once you close the application, the executable and any temporary payload files are automatically deleted, leaving zero footprint on the machine.
+
+> [!TIP]
+> As with any `irm | iex` one-liner, you are running remote code. If you prefer to verify first, use Option 2 and check the file's **Digital Signatures** tab (right-click → Properties) shows a valid Authenticode signature from the publisher before running it.
 
 ### Option 2: Standalone Executable
 Download the latest pre-packaged **[Release](https://github.com/TylerHats/Hats-Multitool/releases)**. The executable is portable and self-updating with Authenticode Code Signing.
