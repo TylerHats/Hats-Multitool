@@ -79,7 +79,7 @@ Download the latest pre-packaged **[Release](https://github.com/TylerHats/Hats-M
 - **`SoftwareCatalog.json`**: Dynamic remote software installation catalog fetched and parsed on-demand when opening the Programs module.
 - **`ExternalTools.json`**: Dynamic remote tools catalog fetched on-demand at runtime.
 - **`OneLineRun.ps1`**: Web downloader and bootstrap runner script for seamless one-liner execution.
-- **`app.manifest`**: Application manifest requesting elevation (`requireAdministrator`) and Per-Monitor V2 DPI awareness.
+- **`app.manifest`**: Application manifest template requesting elevation (`requireAdministrator`) and Per-Monitor V2 DPI awareness.
 - **`HatsMultitool.csproj`**: Modern SDK-style project file targeting .NET Framework 4.8 via `Microsoft.NETFramework.ReferenceAssemblies`.
 
 ---
@@ -94,6 +94,8 @@ dotnet build HatsMultitool.csproj -c Release -p:Version=6.3.6
 
 The resulting standalone executable will be located at:
 `bin/Release/net48/Hats-Multitool.exe`
+
+The `-p:Version=` value is also written into the embedded application manifest (`app.manifest` is used as a template and the generated copy in `obj/` is what gets embedded), so the manifest version always matches the file version.
 
 ---
 

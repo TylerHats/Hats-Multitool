@@ -6,7 +6,9 @@
     <RootNamespace>HatsMultitool</RootNamespace>
     <AssemblyName>Hats-Multitool</AssemblyName>
     <ApplicationIcon>HMTIcon.ico</ApplicationIcon>
-    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- app.manifest is a template: its assemblyIdentity version is rewritten from $(Version) at build time (see GenerateAppManifest below), and the generated copy under obj/ is what gets embedded -->
+    <AppManifestTemplate>app.manifest</AppManifestTemplate>
+    <ApplicationManifest>$(BaseIntermediateOutputPath)app.generated.manifest</ApplicationManifest>
     <!-- Default version so plain builds are not stamped 1.0.0.0; release builds override with -p:Version=X.Y.Z -->
     <Version>6.3.6</Version>
     <Deterministic>true</Deterministic>
@@ -49,5 +51,21 @@
       <LogicalName>AppManifest.json</LogicalName>
     </EmbeddedResource>
   </ItemGroup>
+
+  <!-- Keep the manifest assemblyIdentity version in sync with the project Version (4-part, e.g. 6.3.7 -> 6.3.7.0, 6.3.7-beta.1 -> 6.3.7.0) -->
+  <Target Name="GenerateAppManifest" BeforeTargets="PrepareForBuild">
+    <PropertyGroup>
+      <_ManifestBaseVersion>$([System.Text.RegularExpressions.Regex]::Match('$(Version)', '^[0-9]+(\.[0-9]+){0,3}').Value)</_ManifestBaseVersion>
+      <_ManifestDots>$([System.Text.RegularExpressions.Regex]::Matches('$(_ManifestBaseVersion)', '\.').Count)</_ManifestDots>
+      <ManifestVersion Condition="'$(_ManifestDots)' == '0'">$(_ManifestBaseVersion).0.0.0</ManifestVersion>
+      <ManifestVersion Condition="'$(_ManifestDots)' == '1'">$(_ManifestBaseVersion).0.0</ManifestVersion>
+      <ManifestVersion Condition="'$(_ManifestDots)' == '2'">$(_ManifestBaseVersion).0</ManifestVersion>
+      <ManifestVersion Condition="'$(_ManifestDots)' == '3'">$(_ManifestBaseVersion)</ManifestVersion>
+    </PropertyGroup>
+    <Error Condition="'$(ManifestVersion)' == ''" Text="Version '$(Version)' is not a valid numeric version, so the app manifest version cannot be generated." />
+    <MakeDir Directories="$(BaseIntermediateOutputPath)" />
+    <Copy SourceFiles="$(AppManifestTemplate)" DestinationFiles="$(ApplicationManifest)" />
+    <XmlPoke XmlInputPath="$(ApplicationManifest)" Query="/asm:assembly/asm:assemblyIdentity/@version" Value="$(ManifestVersion)" Namespaces="&lt;Namespace Prefix='asm' Uri='urn:schemas-microsoft-com:asm.v1' /&gt;" />
+  </Target>
 
 </Project>
