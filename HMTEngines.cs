@@ -2006,14 +2006,29 @@ namespace HMT.Engines {
                 });
 
                 await Task.Run(() => {
+                    // Zip-slip protection: every entry must resolve to a path inside the Office folder.
+                    string extractRoot = Path.GetFullPath(officeDir);
+                    if (!extractRoot.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal)) {
+                        extractRoot += Path.DirectorySeparatorChar;
+                    }
                     using (var fs = File.OpenRead(zipPath))
                     using (var archive = new ZipArchive(fs, ZipArchiveMode.Read)) {
+                        // Validate the whole archive first so a malicious entry aborts before anything is written.
+                        foreach (var entry in archive.Entries) {
+                            string checkPath = Path.GetFullPath(Path.Combine(extractRoot, entry.FullName));
+                            if (!checkPath.StartsWith(extractRoot, StringComparison.OrdinalIgnoreCase)) {
+                                throw new InvalidOperationException("The downloaded archive was rejected because the entry '" + entry.FullName + "' would be extracted outside the destination folder.");
+                            }
+                        }
                         int totalEntries = archive.Entries.Count;
                         int currentEntry = 0;
                         foreach (var entry in archive.Entries) {
                             if (ct.IsCancellationRequested) ct.ThrowIfCancellationRequested();
                             currentEntry++;
-                            string destinationPath = Path.Combine(officeDir, entry.FullName);
+                            string destinationPath = Path.GetFullPath(Path.Combine(extractRoot, entry.FullName));
+                            if (!destinationPath.StartsWith(extractRoot, StringComparison.OrdinalIgnoreCase)) {
+                                continue;
+                            }
                             string destDir = Path.GetDirectoryName(destinationPath);
                             if (!Directory.Exists(destDir) && !string.IsNullOrEmpty(destDir)) {
                                 Directory.CreateDirectory(destDir);
