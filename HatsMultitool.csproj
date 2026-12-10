@@ -10,7 +10,7 @@
     <AppManifestTemplate>app.manifest</AppManifestTemplate>
     <ApplicationManifest>$(BaseIntermediateOutputPath)app.generated.manifest</ApplicationManifest>
     <!-- Default version so plain builds are not stamped 1.0.0.0; release builds override with -p:Version=X.Y.Z -->
-    <Version>6.3.6</Version>
+    <Version>6.3.7</Version>
     <Deterministic>true</Deterministic>
     <PlatformTarget>AnyCPU</PlatformTarget>
     <Prefer32Bit>false</Prefer32Bit>
