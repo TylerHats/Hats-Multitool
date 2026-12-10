@@ -52,6 +52,30 @@
     </EmbeddedResource>
   </ItemGroup>
 
+  <!-- Rewrites only the assemblyIdentity version attribute and writes UTF-8 without a byte-order mark, so the embedded manifest is otherwise identical to the template -->
+  <UsingTask TaskName="SetManifestIdentityVersion" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Template ParameterType="System.String" Required="true" />
+      <Output ParameterType="System.String" Required="true" />
+      <Version ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Text" />
+      <Using Namespace="System.Text.RegularExpressions" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        string text = File.ReadAllText(Template);
+        var rx = new Regex("(<assemblyIdentity\\s[^>]*?\\bversion=\")[^\"]*(\")");
+        if (!rx.IsMatch(text)) {
+            Log.LogError("No assemblyIdentity version attribute found in " + Template);
+            return false;
+        }
+        text = rx.Replace(text, "${1}" + Version + "${2}", 1);
+        File.WriteAllText(Output, text, new UTF8Encoding(false));
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
   <!-- Keep the manifest assemblyIdentity version in sync with the project Version (4-part, e.g. 6.3.7 -> 6.3.7.0, 6.3.7-beta.1 -> 6.3.7.0) -->
   <Target Name="GenerateAppManifest" BeforeTargets="PrepareForBuild">
     <PropertyGroup>
@@ -64,8 +88,7 @@
     </PropertyGroup>
     <Error Condition="'$(ManifestVersion)' == ''" Text="Version '$(Version)' is not a valid numeric version, so the app manifest version cannot be generated." />
     <MakeDir Directories="$(BaseIntermediateOutputPath)" />
-    <Copy SourceFiles="$(AppManifestTemplate)" DestinationFiles="$(ApplicationManifest)" />
-    <XmlPoke XmlInputPath="$(ApplicationManifest)" Query="/asm:assembly/asm:assemblyIdentity/@version" Value="$(ManifestVersion)" Namespaces="&lt;Namespace Prefix='asm' Uri='urn:schemas-microsoft-com:asm.v1' /&gt;" />
+    <SetManifestIdentityVersion Template="$(AppManifestTemplate)" Output="$(ApplicationManifest)" Version="$(ManifestVersion)" />
   </Target>
 
 </Project>
