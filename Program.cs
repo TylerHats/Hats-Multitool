@@ -33,7 +33,7 @@ namespace HMT {
                 }
             }
 
-            string version = "6.3.6";
+            string version = "6.3.7";
             try {
                 var asm = Assembly.GetExecutingAssembly();
                 var ver = asm.GetName().Version;
