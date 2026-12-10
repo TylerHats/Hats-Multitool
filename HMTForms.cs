@@ -2586,11 +2586,26 @@ namespace HMT.Forms {
                                 if (downloadFile.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) {
                                     lblStatus.Text = "Extracting files...";
                                     await Task.Run(() => {
+                                        // Zip-slip protection: every entry must resolve to a path inside the target folder.
+                                        string extractRoot = Path.GetFullPath(targetFolder);
+                                        if (!extractRoot.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal)) {
+                                            extractRoot += Path.DirectorySeparatorChar;
+                                        }
                                         using (var zipStream = File.OpenRead(downloadFile))
                                         using (var archive = new ZipArchive(zipStream, ZipArchiveMode.Read)) {
+                                            // Validate the whole archive first so a malicious entry aborts before anything is written.
+                                            foreach (var entry in archive.Entries) {
+                                                string checkPath = Path.GetFullPath(Path.Combine(extractRoot, entry.FullName.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar)));
+                                                if (!checkPath.StartsWith(extractRoot, StringComparison.OrdinalIgnoreCase)) {
+                                                    throw new InvalidOperationException("The downloaded archive was rejected because the entry '" + entry.FullName + "' would be extracted outside the destination folder.");
+                                                }
+                                            }
                                             foreach (var entry in archive.Entries) {
                                                 string normalizedPath = entry.FullName.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
-                                                string destPath = Path.Combine(targetFolder, normalizedPath);
+                                                string destPath = Path.GetFullPath(Path.Combine(extractRoot, normalizedPath));
+                                                if (!destPath.StartsWith(extractRoot, StringComparison.OrdinalIgnoreCase)) {
+                                                    continue;
+                                                }
                                                 if (string.IsNullOrEmpty(entry.Name) || entry.FullName.EndsWith("/") || entry.FullName.EndsWith("\\")) {
                                                     if (!Directory.Exists(destPath)) Directory.CreateDirectory(destPath);
                                                     continue;
