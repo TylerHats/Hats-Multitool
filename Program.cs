@@ -6,6 +6,9 @@ using HMT.Forms;
 
 namespace HMT {
     public static class Program {
+        // True when started with --cleanup-on-exit / --temp-run (the PowerShell one-liner's temporary mode).
+        internal static bool CleanupOnExit { get; private set; }
+
         // Prefers the informational version (keeps any prerelease suffix such as 6.4.0-beta.1), then the assembly version.
         internal static string GetDisplayVersion() {
             try {
@@ -51,6 +54,11 @@ namespace HMT {
                     }
                 }
             }
+
+            CleanupOnExit = cleanupOnExit;
+
+            // Started by the in-app updater: remove the previous version's file once that process has exited.
+            HMT.Updates.UpdateInstaller.FinishUpdateFromArgs(args);
 
             // The displayed version comes from the assembly itself, which the build stamps from $(Version)
             // (default in HatsMultitool.csproj, overridable with -p:Version=X.Y.Z), so it never needs a separate manual bump.

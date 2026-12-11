@@ -54,18 +54,25 @@ irm mt.htsth.app | iex
 > PowerShell is used **only as a launcher**: `OneLineRun.ps1` downloads the release EXE. Hat's Multitool itself is a compiled C# application on .NET Framework 4.8 (WinForms), not a PowerShell script.
 
 > [!NOTE]
-> The PowerShell one-liner automatically runs the program in **temporary mode** (`--cleanup-on-exit`). It downloads the latest signed release directly into your Downloads folder and launches it. Once you close the application, the executable and any temporary payload files are automatically deleted, leaving zero footprint on the machine.
+> The PowerShell one-liner automatically runs the program in **temporary mode** (`--cleanup-on-exit`). It looks up the latest release through the GitHub Releases API, downloads its `.exe` directly into your Downloads folder, and launches it. Once you close the application, the executable and any temporary payload files are automatically deleted, leaving zero footprint on the machine.
+
+> [!IMPORTANT]
+> Before launching, the one-liner checks the download's Authenticode signature: it must be **Valid** and issued to **Hat's Things LLC**. If the file is unsigned, modified, or signed by anyone else, it is deleted and nothing runs. If the GitHub API can't be reached (it allows 60 unauthenticated requests per hour per IP), the one-liner falls back to the version file on hatsthings.com and still applies the same signature check.
 
 > [!TIP]
 > As with any `irm | iex` one-liner, you are running remote code. If you prefer to verify first, use Option 2 and check the file's **Digital Signatures** tab (right-click → Properties) shows a valid Authenticode signature from the publisher before running it.
 
 ### Option 2: Standalone Executable
-Download the latest pre-packaged **[Release](https://github.com/TylerHats/Hats-Multitool/releases)**. The executable is portable and Authenticode code-signed. It does not update itself; the PowerShell one-liner in Option 1 always downloads the newest release.
+Download the latest pre-packaged **[Release](https://github.com/TylerHats/Hats-Multitool/releases)**. The executable is portable and Authenticode code-signed.
+
+### Updating
+Open **About → Check for updates**. The app asks GitHub for the latest release (drafts and prereleases are ignored) and, if it's newer than the running version, shows its release notes with a **Download & switch** option. The new `.exe` is downloaded next to the current one and installed only if Windows confirms a valid, trusted Authenticode signature from **Hat's Things LLC** and its version is newer than the running one. The app then swaps the files (the old copy is kept as `.bak` until the new version has started, and restored if anything fails), restarts as the new version with the same administrator rights, and removes the old copy. Nothing is checked or downloaded in the background; updates only happen when you click the button. The PowerShell one-liner in Option 1 always runs the newest release.
 
 ### Command-Line Flags
 | Flag | Description |
 | :--- | :--- |
 | `--cleanup-on-exit` / `--temp-run` | Automatically deletes the executable and purges `%LOCALAPPDATA%\HMT\ExtPrograms` when the program is closed. Ideal for technicians servicing customer machines. |
+| `--finish-update <pid> <path>` | Internal, used by the in-app updater: waits for the previous version to exit, then deletes its leftover file (only a `.bak` of this exe or a `Hats-Multitool-v*.exe` in the same folder). |
 
 ---
 
@@ -75,10 +82,11 @@ Download the latest pre-packaged **[Release](https://github.com/TylerHats/Hats-M
 - **`HMTForms.cs`**: Native dark-themed WinForms UI implementations (`MainMenuForm`, `SetupSelectorForm`, `ToolsForm`, `ProgramsForm`, `BloatCleanupForm`, `SpeedTestForm`, `StartupManagerForm`, etc.).
 - **`HMTEngines.cs`**: Core background execution engines (`NetworkConnectivityHelper`, `TimeZoneEngine`, `AccountEngine`, `BloatCleanupEngine`, `ProgramInstallerEngine`, `SetupOptionsEngine`, and dynamic catalog resolvers).
 - **`HMTNative.cs`**: Low-level Win32 P/Invoke interop library for DPI awareness, window theming, hardware storage queries, and in-memory cleanup.
+- **`HMTUpdater.cs`**: In-app updater: GitHub Releases check, semantic version comparison, Authenticode verification (WinVerifyTrust plus publisher pin) and the safe exe swap.
 - **`HMTTools.cs`**: Custom GDI+ WinForms controls (`DarkButton`, `DarkTextBox`, `DarkTabControl`, `SmoothProgressBar`, `SmoothGraphControl`) and `FastSpeedTestEngine`.
 - **`SoftwareCatalog.json`**: Dynamic remote software installation catalog fetched and parsed on-demand when opening the Programs module.
 - **`ExternalTools.json`**: Dynamic remote tools catalog fetched on-demand at runtime.
-- **`OneLineRun.ps1`**: Web downloader and bootstrap runner script for seamless one-liner execution.
+- **`OneLineRun.ps1`**: Web downloader and bootstrap runner script for seamless one-liner execution. `irm mt.htsth.app` redirects to the copy hosted at `hatsthings.com/MultitoolFiles/OneLineRun.ps1`, so changes here only go live once that copy is re-signed and re-uploaded.
 - **`app.manifest`**: Application manifest template requesting elevation (`requireAdministrator`) and Per-Monitor V2 DPI awareness.
 - **`HatsMultitool.csproj`**: Modern SDK-style project file targeting .NET Framework 4.8 via `Microsoft.NETFramework.ReferenceAssemblies`.
 
@@ -98,6 +106,16 @@ The resulting standalone executable will be located at:
 The `-p:Version=` value is also written into the embedded application manifest (`app.manifest` is used as a template and the generated copy in `obj/` is what gets embedded), so the manifest version always matches the file version.
 
 The version shown inside the app (window title and About dialog) is read from the executable's own version metadata, which is stamped from the same `$(Version)`. A plain `dotnet build` shows the default version from `HatsMultitool.csproj`, and `-p:Version=X.Y.Z` shows `X.Y.Z`, so there is no separate version file to bump for a release.
+
+### Publishing a release
+Both the one-liner and the in-app updater install whatever `.exe` is attached to the **latest published** GitHub release, and both refuse files that aren't validly signed by Hat's Things LLC. So:
+
+1. Create the release as a **draft** and attach the build named `Hats-Multitool-vX.Y.Z.exe`.
+2. Sign the exe with the EV certificate and replace the draft's asset with the signed copy.
+3. Publish the release. Until then, users stay on the previous version.
+4. Optionally bump `HatsMultitoolVersion.txt` on hatsthings.com. It's now only the backup used when the GitHub API is unavailable, so a stale value just means the backup offers an older (still signed) version.
+
+The publisher pin is the signer certificate's subject **CN** and **O** (`Hat's Things LLC`), not its thumbprint, so renewing the certificate needs no code change. If the organisation name on the certificate ever changes, update `$ExpectedPublisher` in `OneLineRun.ps1` and `ExpectedPublisherCN` / `ExpectedPublisherO` in `HMTUpdater.cs`.
 
 ---
 
