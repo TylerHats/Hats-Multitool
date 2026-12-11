@@ -47,9 +47,6 @@
     <EmbeddedResource Include="HMTIcon.png">
       <LogicalName>HMTIcon.png</LogicalName>
     </EmbeddedResource>
-    <EmbeddedResource Include="AppManifest.json">
-      <LogicalName>AppManifest.json</LogicalName>
-    </EmbeddedResource>
   </ItemGroup>
 
   <!-- Rewrites only the assemblyIdentity version attribute and writes UTF-8 without a byte-order mark, so the embedded manifest is otherwise identical to the template -->
