@@ -33,9 +33,11 @@ namespace HMT.Engines {
 
     // --- Network Connectivity & Diagnostics Helper ---
     public static class NetworkConnectivityHelper {
+        // Reachability probes only (any HTTP status below 500 counts as online); they are not used to compare versions.
+        // Tried in order, each with its own timeout, then an ICMP ping fallback.
         private static readonly string[] ConnectivityProbeUrls = new string[] {
             "http://www.msftconnecttest.com/connecttest.txt",
-            "https://raw.githubusercontent.com/TylerHats/Hats-Multitool/main/HatsMultitoolVersion.txt",
+            "https://raw.githubusercontent.com/TylerHats/Hats-Multitool/main/SoftwareCatalog.json",
             "https://hatsthings.com/MultitoolFiles/HatsMultitoolVersion.txt"
         };
 

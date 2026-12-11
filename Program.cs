@@ -1,6 +1,4 @@
 using System;
-using System.Collections.Generic;
-using System.IO;
 using System.Net;
 using System.Reflection;
 using System.Windows.Forms;
@@ -8,6 +6,27 @@ using HMT.Forms;
 
 namespace HMT {
     public static class Program {
+        // Prefers the informational version (keeps any prerelease suffix such as 6.4.0-beta.1), then the assembly version.
+        internal static string GetDisplayVersion() {
+            try {
+                var asm = Assembly.GetExecutingAssembly();
+                var info = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>();
+                if (info != null && !string.IsNullOrWhiteSpace(info.InformationalVersion)) {
+                    string v = info.InformationalVersion.Trim();
+                    int plus = v.IndexOf('+');
+                    if (plus > 0) v = v.Substring(0, plus);
+                    if (v.Length > 0) return v;
+                }
+                var ver = asm.GetName().Version;
+                if (ver != null) {
+                    return ver.Revision > 0
+                        ? string.Format("{0}.{1}.{2}.{3}", ver.Major, ver.Minor, ver.Build, ver.Revision)
+                        : string.Format("{0}.{1}.{2}", ver.Major, ver.Minor, ver.Build);
+                }
+            } catch { }
+            return "unknown";
+        }
+
         [STAThread]
         public static int Main(string[] args) {
             Application.EnableVisualStyles();
@@ -33,35 +52,9 @@ namespace HMT {
                 }
             }
 
-            string version = "6.3.7";
-            try {
-                var asm = Assembly.GetExecutingAssembly();
-                var ver = asm.GetName().Version;
-                if (ver != null && ver.Major > 0) {
-                    version = string.Format("{0}.{1}.{2}", ver.Major, ver.Minor, ver.Build);
-                }
-
-                using (var stream = asm.GetManifestResourceStream("AppManifest.json")) {
-                    if (stream != null) {
-                        using (var reader = new StreamReader(stream)) {
-                            string json = reader.ReadToEnd();
-                            var match = System.Text.RegularExpressions.Regex.Match(json, @"""version""\s*:\s*""([^""]+)""");
-                            if (match.Success) {
-                                version = match.Groups[1].Value;
-                            }
-                        }
-                    }
-                }
-
-                string manifestPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "AppManifest.json");
-                if (File.Exists(manifestPath)) {
-                    string json = File.ReadAllText(manifestPath);
-                    var match = System.Text.RegularExpressions.Regex.Match(json, @"""version""\s*:\s*""([^""]+)""");
-                    if (match.Success) {
-                        version = match.Groups[1].Value;
-                    }
-                }
-            } catch { }
+            // The displayed version comes from the assembly itself, which the build stamps from $(Version)
+            // (default in HatsMultitool.csproj, overridable with -p:Version=X.Y.Z), so it never needs a separate manual bump.
+            string version = GetDisplayVersion();
 
             // Main Application Loop
             while (true) {
