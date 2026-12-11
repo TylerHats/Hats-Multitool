@@ -60,7 +60,7 @@ irm mt.htsth.app | iex
 > As with any `irm | iex` one-liner, you are running remote code. If you prefer to verify first, use Option 2 and check the file's **Digital Signatures** tab (right-click → Properties) shows a valid Authenticode signature from the publisher before running it.
 
 ### Option 2: Standalone Executable
-Download the latest pre-packaged **[Release](https://github.com/TylerHats/Hats-Multitool/releases)**. The executable is portable and self-updating with Authenticode Code Signing.
+Download the latest pre-packaged **[Release](https://github.com/TylerHats/Hats-Multitool/releases)**. The executable is portable and Authenticode code-signed. It does not update itself; the PowerShell one-liner in Option 1 always downloads the newest release.
 
 ### Command-Line Flags
 | Flag | Description |
@@ -79,6 +79,7 @@ Download the latest pre-packaged **[Release](https://github.com/TylerHats/Hats-M
 - **`SoftwareCatalog.json`**: Dynamic remote software installation catalog fetched and parsed on-demand when opening the Programs module.
 - **`ExternalTools.json`**: Dynamic remote tools catalog fetched on-demand at runtime.
 - **`OneLineRun.ps1`**: Web downloader and bootstrap runner script for seamless one-liner execution.
+- **`AppManifest.json`**: Embedded version file; its `version` is the version shown in the app's title/menu.
 - **`app.manifest`**: Application manifest template requesting elevation (`requireAdministrator`) and Per-Monitor V2 DPI awareness.
 - **`HatsMultitool.csproj`**: Modern SDK-style project file targeting .NET Framework 4.8 via `Microsoft.NETFramework.ReferenceAssemblies`.
 
@@ -96,6 +97,8 @@ The resulting standalone executable will be located at:
 `bin/Release/net48/Hats-Multitool.exe`
 
 The `-p:Version=` value is also written into the embedded application manifest (`app.manifest` is used as a template and the generated copy in `obj/` is what gets embedded), so the manifest version always matches the file version.
+
+The version shown inside the app comes from `AppManifest.json` (embedded at build time), not from `-p:Version`, so update its `version` field to match when cutting a release.
 
 ---
 
