@@ -20,6 +20,7 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 using HMT.Engines;
 using HMT.Tools;
+using HMT.Updates;
 using Microsoft.Win32;
 
 namespace HMT.Forms {
@@ -471,10 +472,63 @@ namespace HMT.Forms {
             this.Controls.Add(linkGithub);
 
             y += 34;
+            var lblUpdateStatus = new Label {
+                Text = "",
+                Font = DarkTheme.GetScaledFont(10f),
+                ForeColor = DarkTheme.TextMuted,
+                Location = DarkTheme.Scale(new Point(10, y)),
+                Size = DarkTheme.Scale(new Size(300, 36)),
+                TextAlign = ContentAlignment.MiddleCenter,
+                UseMnemonic = false
+            };
+            this.Controls.Add(lblUpdateStatus);
+
+            y += 40;
+            var btnUpdate = new Button {
+                Text = "Check for updates",
+                Location = DarkTheme.Scale(new Point(30, y)),
+                Size = DarkTheme.Scale(new Size(170, 40))
+            };
+            DarkTheme.StyleButton(btnUpdate, DarkTheme.AccentPrimary);
+            btnUpdate.Click += async (s, e) => {
+                btnUpdate.Enabled = false;
+                lblUpdateStatus.ForeColor = DarkTheme.TextMuted;
+                lblUpdateStatus.Text = "Checking GitHub for updates...";
+                try {
+                    UpdateCheckResult result;
+                    using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30))) {
+                        result = await UpdateService.CheckAsync(version, cts.Token);
+                    }
+                    if (this.IsDisposed) return;
+                    if (result.Status == UpdateCheckStatus.UpToDate) {
+                        lblUpdateStatus.ForeColor = DarkTheme.AccentSuccess;
+                        lblUpdateStatus.Text = "You're on the latest version (v" + version + ").";
+                    } else if (result.Status == UpdateCheckStatus.UpdateAvailable) {
+                        lblUpdateStatus.ForeColor = DarkTheme.AccentWarning;
+                        lblUpdateStatus.Text = "Version " + result.LatestVersion + " is available.";
+                        using (var dlg = new UpdateAvailableForm(version, result)) {
+                            dlg.ShowDialog(this);
+                        }
+                    } else {
+                        lblUpdateStatus.ForeColor = DarkTheme.AccentDanger;
+                        lblUpdateStatus.Text = "Update check failed. See details.";
+                        MessageBox.Show(this, result.ErrorMessage + "\n\nYou can also download the latest release from GitHub:\n" + UpdateService.ReleasesPageUrl,
+                            "Check for updates", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
+                } catch (Exception ex) {
+                    if (this.IsDisposed) return;
+                    lblUpdateStatus.ForeColor = DarkTheme.AccentDanger;
+                    lblUpdateStatus.Text = "Update check failed: " + UpdateService.DescribeNetworkError(ex);
+                } finally {
+                    if (!btnUpdate.IsDisposed) btnUpdate.Enabled = true;
+                }
+            };
+            this.Controls.Add(btnUpdate);
+
             var btnClose = new Button {
                 Text = "Close",
-                Location = DarkTheme.Scale(new Point(110, y)),
-                Size = DarkTheme.Scale(new Size(100, 40)),
+                Location = DarkTheme.Scale(new Point(210, y)),
+                Size = DarkTheme.Scale(new Size(80, 40)),
                 DialogResult = DialogResult.OK
             };
             DarkTheme.StyleButton(btnClose, DarkTheme.SurfaceHighlight);
@@ -483,6 +537,242 @@ namespace HMT.Forms {
 
             this.ClientSize = DarkTheme.Scale(new Size(320, y + 55));
             this.Load += (s, e) => DarkTheme.ApplyDarkTitleBar(this);
+        }
+    }
+
+    // --- Update Available Form (opened from About > Check for updates) ---
+    public class UpdateAvailableForm : Form {
+        private readonly string currentVersion;
+        private readonly UpdateCheckResult update;
+        private readonly Button btnInstall;
+        private readonly Button btnRelease;
+        private readonly Button btnLater;
+        private readonly Label lblStatus;
+        private readonly SmoothProgressBar progress;
+        private CancellationTokenSource downloadCts;
+        private bool busy;
+
+        public UpdateAvailableForm(string currentVersion, UpdateCheckResult update) {
+            this.currentVersion = currentVersion;
+            this.update = update;
+            this.Text = "Update Available";
+            this.BackColor = DarkTheme.Background;
+            this.AutoScaleDimensions = new SizeF(96F, 96F);
+            this.AutoScaleMode = AutoScaleMode.None;
+            this.StartPosition = FormStartPosition.CenterParent;
+            this.FormBorderStyle = FormBorderStyle.FixedDialog;
+            this.MaximizeBox = false;
+            this.MinimizeBox = false;
+            this.ShowInTaskbar = false;
+            this.Icon = DarkTheme.AppIcon;
+            this.Font = DarkTheme.GetScaledFont(12f);
+
+            var lblHeader = new Label {
+                Text = "Hat's Multitool v" + update.LatestVersion + " is available",
+                Font = DarkTheme.GetScaledFont(15f, FontStyle.Bold),
+                ForeColor = DarkTheme.TextMain,
+                Location = DarkTheme.Scale(new Point(18, 14)),
+                Size = DarkTheme.Scale(new Size(444, 26)),
+                UseMnemonic = false
+            };
+            this.Controls.Add(lblHeader);
+
+            string published = "";
+            DateTime when;
+            if (!string.IsNullOrEmpty(update.PublishedAt) && DateTime.TryParse(update.PublishedAt, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out when)) {
+                published = " • released " + when.ToLocalTime().ToString("d");
+            }
+            var lblSub = new Label {
+                Text = "You have v" + currentVersion + published,
+                Font = DarkTheme.GetScaledFont(10.5f),
+                ForeColor = DarkTheme.TextMuted,
+                Location = DarkTheme.Scale(new Point(18, 42)),
+                Size = DarkTheme.Scale(new Size(444, 20)),
+                UseMnemonic = false
+            };
+            this.Controls.Add(lblSub);
+
+            var txtNotes = new TextBox {
+                Multiline = true,
+                ReadOnly = true,
+                ScrollBars = ScrollBars.Vertical,
+                BorderStyle = BorderStyle.FixedSingle,
+                BackColor = DarkTheme.Surface,
+                ForeColor = DarkTheme.TextMain,
+                Font = DarkTheme.GetScaledFont(10.5f),
+                Location = DarkTheme.Scale(new Point(18, 70)),
+                Size = DarkTheme.Scale(new Size(444, 200)),
+                Text = update.ReleaseNotes ?? "",
+                TabStop = false
+            };
+            this.Controls.Add(txtNotes);
+
+            lblStatus = new Label {
+                Text = "The download is checked for a valid " + AuthenticodeVerifier.ExpectedPublisherCN + " signature before it replaces this copy.",
+                Font = DarkTheme.GetScaledFont(10f),
+                ForeColor = DarkTheme.TextMuted,
+                Location = DarkTheme.Scale(new Point(18, 278)),
+                Size = DarkTheme.Scale(new Size(444, 36)),
+                UseMnemonic = false
+            };
+            this.Controls.Add(lblStatus);
+
+            progress = new SmoothProgressBar {
+                Location = DarkTheme.Scale(new Point(18, 318)),
+                Size = DarkTheme.Scale(new Size(444, 14)),
+                Visible = false
+            };
+            this.Controls.Add(progress);
+
+            btnInstall = new Button {
+                Text = "Download & switch",
+                Location = DarkTheme.Scale(new Point(18, 342)),
+                Size = DarkTheme.Scale(new Size(180, 40))
+            };
+            DarkTheme.StyleButton(btnInstall, DarkTheme.AccentSuccess);
+            btnInstall.Click += async (s, e) => await InstallAsync();
+            this.Controls.Add(btnInstall);
+
+            btnRelease = new Button {
+                Text = "View release",
+                Location = DarkTheme.Scale(new Point(208, 342)),
+                Size = DarkTheme.Scale(new Size(134, 40))
+            };
+            DarkTheme.StyleButton(btnRelease, DarkTheme.SurfaceHighlight);
+            btnRelease.Click += (s, e) => { try { Process.Start(update.ReleasePageUrl ?? UpdateService.ReleasesPageUrl); } catch { } };
+            this.Controls.Add(btnRelease);
+
+            btnLater = new Button {
+                Text = "Not now",
+                Location = DarkTheme.Scale(new Point(352, 342)),
+                Size = DarkTheme.Scale(new Size(110, 40))
+            };
+            DarkTheme.StyleButton(btnLater, DarkTheme.SurfaceHighlight);
+            btnLater.Click += (s, e) => {
+                if (busy && downloadCts != null) { downloadCts.Cancel(); return; }
+                this.Close();
+            };
+            this.Controls.Add(btnLater);
+
+            this.FormClosing += (s, e) => {
+                if (busy) {
+                    if (downloadCts != null) downloadCts.Cancel();
+                    e.Cancel = true;
+                }
+            };
+            this.ClientSize = DarkTheme.Scale(new Size(480, 398));
+            this.Load += (s, e) => DarkTheme.ApplyDarkTitleBar(this);
+        }
+
+        private void SetStatus(string text, Color color) {
+            lblStatus.ForeColor = color;
+            lblStatus.Text = text;
+        }
+
+        private async Task InstallAsync() {
+            string folder, download = null;
+            try {
+                folder = Path.GetDirectoryName(UpdateInstaller.CurrentExePath);
+            } catch (Exception ex) {
+                SetStatus("Could not locate the running program: " + ex.Message, DarkTheme.AccentDanger);
+                return;
+            }
+            string notWritable = UpdateInstaller.CheckFolderWritable(folder);
+            if (notWritable != null) {
+                SetStatus(notWritable, DarkTheme.AccentDanger);
+                MessageBox.Show(this, notWritable + "\n\nMove Hat's Multitool to a folder you can write to (for example Downloads), or download v" +
+                    update.LatestVersion + " manually with \"View release\". Nothing was changed.",
+                    "Update", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            busy = true;
+            btnInstall.Enabled = false;
+            btnRelease.Enabled = false;
+            btnLater.Text = "Cancel";
+            progress.Visible = true;
+            progress.Value = 0;
+            downloadCts = new CancellationTokenSource();
+            bool switched = false;
+            try {
+                download = UpdateInstaller.NewDownloadPath(folder);
+                SetStatus("Downloading " + update.AssetName + "...", DarkTheme.TextMuted);
+                var reporter = new Progress<int>(pct => { if (!progress.IsDisposed) progress.Value = Math.Max(0, Math.Min(100, pct)); });
+                await UpdateService.DownloadAsync(update.DownloadUrl, download, reporter, downloadCts.Token);
+
+                SetStatus("Checking the digital signature...", DarkTheme.TextMuted);
+                string dl = download;
+                SignatureCheckResult sig;
+                string versionProblem;
+                // Hold the file open (no writers) while it is checked, so it cannot be altered between check and swap.
+                using (var guard = new FileStream(dl, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete)) {
+                    sig = await Task.Run(() => AuthenticodeVerifier.Verify(dl));
+                    versionProblem = sig.IsTrusted ? CheckDownloadedVersion(dl) : null;
+                }
+                if (!sig.IsTrusted) {
+                    throw new UpdateRefusedException("The download was NOT installed. " + sig.Message +
+                        "\n\nThe release may not have its signed file attached yet. Try again later, or contact the publisher.");
+                }
+                if (versionProblem != null) throw new UpdateRefusedException("The download was NOT installed. " + versionProblem);
+
+                var confirm = MessageBox.Show(this,
+                    "v" + update.LatestVersion + " was downloaded and its signature from " + AuthenticodeVerifier.ExpectedPublisherCN + " is valid.\n\n" +
+                    "Hat's Multitool will now close and reopen as the new version. Close any open tool windows you are using first.\n\nSwitch now?",
+                    "Ready to update", MessageBoxButtons.OKCancel, MessageBoxIcon.Information);
+                if (confirm != DialogResult.OK) {
+                    SetStatus("Update cancelled. Nothing was changed.", DarkTheme.TextMuted);
+                    return;
+                }
+
+                SetStatus("Switching to the new version...", DarkTheme.TextMuted);
+                UpdateInstaller.SwapAndLaunch(download, update.AssetName, Program.CleanupOnExit);
+                switched = true;
+                Environment.Exit(0);
+            } catch (OperationCanceledException) when (downloadCts != null && downloadCts.IsCancellationRequested) {
+                SetStatus("Download cancelled. Nothing was changed.", DarkTheme.TextMuted);
+            } catch (UpdateRefusedException ex) {
+                SetStatus("Update refused: the download failed the signature check.", DarkTheme.AccentDanger);
+                MessageBox.Show(this, ex.Message, "Update refused", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            } catch (Exception ex) {
+                string msg = ex is UnauthorizedAccessException || ex is IOException
+                    ? "Could not replace the program file: " + ex.Message
+                    : UpdateService.DescribeNetworkError(ex);
+                SetStatus("Update failed. Your current version is unchanged.", DarkTheme.AccentDanger);
+                MessageBox.Show(this, msg + "\n\nYour current version was left in place.", "Update failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            } finally {
+                if (!switched) {
+                    if (download != null) { try { if (File.Exists(download)) File.Delete(download); } catch { } }
+                    busy = false;
+                    if (!this.IsDisposed) {
+                        progress.Visible = false;
+                        btnInstall.Enabled = true;
+                        btnRelease.Enabled = true;
+                        btnLater.Text = "Not now";
+                    }
+                    if (downloadCts != null) { downloadCts.Dispose(); downloadCts = null; }
+                }
+            }
+        }
+
+        // The signed file must itself be newer than what is running, which also blocks being served an older signed build.
+        private string CheckDownloadedVersion(string path) {
+            try {
+                var info = FileVersionInfo.GetVersionInfo(path);
+                SemVersion downloaded, running;
+                if (!SemVersion.TryParse(info.ProductVersion, out downloaded) && !SemVersion.TryParse(info.FileVersion, out downloaded)) {
+                    return "Its version information could not be read.";
+                }
+                if (SemVersion.TryParse(currentVersion, out running) && downloaded.CompareTo(running) <= 0) {
+                    return "It reports version " + downloaded + ", which is not newer than the running v" + currentVersion + ".";
+                }
+                return null;
+            } catch (Exception ex) {
+                return "Its version information could not be read: " + ex.Message;
+            }
+        }
+
+        private sealed class UpdateRefusedException : Exception {
+            public UpdateRefusedException(string message) : base(message) { }
         }
     }
 
