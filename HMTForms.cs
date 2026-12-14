@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -12,6 +13,7 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.ServiceProcess;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -107,8 +109,23 @@ namespace HMT.Forms {
             return new Font(family, scaled, style, GraphicsUnit.Pixel);
         }
 
+        private static void DisableMnemonicsRecursive(Control parent) {
+            if (parent == null) return;
+            foreach (Control child in parent.Controls) {
+                if (child is Label lbl) {
+                    lbl.UseMnemonic = false;
+                } else if (child is ButtonBase btn) {
+                    btn.UseMnemonic = false;
+                }
+                if (child.HasChildren) {
+                    DisableMnemonicsRecursive(child);
+                }
+            }
+        }
+
         public static void ApplyDarkTitleBar(Form form) {
             if (form == null || form.IsDisposed) return;
+            DisableMnemonicsRecursive(form);
             try {
                 int useImmersiveDarkMode = 20;
                 int trueValue = 1;
@@ -694,8 +711,9 @@ namespace HMT.Forms {
             progress.Value = 0;
             downloadCts = new CancellationTokenSource();
             bool switched = false;
+            bool swapping = false;
             try {
-                download = UpdateInstaller.NewDownloadPath(folder);
+                download = UpdateInstaller.NewDownloadPath(HMT.Engines.HmtSecurityPaths.GetAdminStagingDir("Updates"));
                 SetStatus("Downloading " + update.AssetName + "...", DarkTheme.TextMuted);
                 var reporter = new Progress<int>(pct => { if (!progress.IsDisposed) progress.Value = Math.Max(0, Math.Min(100, pct)); });
                 await UpdateService.DownloadAsync(update.DownloadUrl, download, reporter, downloadCts.Token);
@@ -725,6 +743,7 @@ namespace HMT.Forms {
                 }
 
                 SetStatus("Switching to the new version...", DarkTheme.TextMuted);
+                swapping = true;
                 UpdateInstaller.SwapAndLaunch(download, update.AssetName, Program.CleanupOnExit);
                 switched = true;
                 Environment.Exit(0);
@@ -734,8 +753,8 @@ namespace HMT.Forms {
                 SetStatus("Update refused: the download failed the signature check.", DarkTheme.AccentDanger);
                 MessageBox.Show(this, ex.Message, "Update refused", MessageBoxButtons.OK, MessageBoxIcon.Error);
             } catch (Exception ex) {
-                string msg = ex is UnauthorizedAccessException || ex is IOException
-                    ? "Could not replace the program file: " + ex.Message
+                string msg = swapping || ex is UnauthorizedAccessException || ex is IOException || ex is Win32Exception || ex is InvalidOperationException
+                    ? "Could not replace or start the program file: " + ex.Message
                     : UpdateService.DescribeNetworkError(ex);
                 SetStatus("Update failed. Your current version is unchanged.", DarkTheme.AccentDanger);
                 MessageBox.Show(this, msg + "\n\nYour current version was left in place.", "Update failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -1731,7 +1750,8 @@ namespace HMT.Forms {
                 ForeColor = DarkTheme.TextMain,
                 Location = DarkTheme.Scale(new Point(20, 20)),
                 Size = DarkTheme.Scale(new Size(480, 24)),
-                Font = DarkTheme.GetScaledFont(11.5f, FontStyle.Bold)
+                Font = DarkTheme.GetScaledFont(11.5f, FontStyle.Bold),
+                UseMnemonic = false
             };
             this.Controls.Add(lblStatus);
 
@@ -1740,7 +1760,8 @@ namespace HMT.Forms {
                 ForeColor = DarkTheme.TextMuted,
                 Location = DarkTheme.Scale(new Point(20, 50)),
                 Size = DarkTheme.Scale(new Size(480, 22)),
-                Font = DarkTheme.GetScaledFont(10.5f)
+                Font = DarkTheme.GetScaledFont(10.5f),
+                UseMnemonic = false
             };
             this.Controls.Add(lblDetail);
 
@@ -1831,7 +1852,8 @@ namespace HMT.Forms {
                 Location = DarkTheme.Scale(new Point(20, y)),
                 Size = DarkTheme.Scale(new Size(540, 20)),
                 AutoSize = true,
-                Font = DarkTheme.GetScaledFont(10.5f, FontStyle.Bold)
+                Font = DarkTheme.GetScaledFont(10.5f, FontStyle.Bold),
+                UseMnemonic = false
             };
             this.Controls.Add(lblStatus);
 
@@ -1842,7 +1864,8 @@ namespace HMT.Forms {
                 Location = DarkTheme.Scale(new Point(20, y)),
                 Size = DarkTheme.Scale(new Size(540, 20)),
                 AutoSize = true,
-                Font = DarkTheme.GetScaledFont(10f)
+                Font = DarkTheme.GetScaledFont(10f),
+                UseMnemonic = false
             };
             this.Controls.Add(lblDetail);
 
@@ -1866,7 +1889,8 @@ namespace HMT.Forms {
                 Size = DarkTheme.Scale(new Size(540, 20)),
                 AutoSize = true,
                 Visible = false,
-                Font = DarkTheme.GetScaledFont(10.5f, FontStyle.Bold)
+                Font = DarkTheme.GetScaledFont(10.5f, FontStyle.Bold),
+                UseMnemonic = false
             };
             this.Controls.Add(lblMsStatus);
 
@@ -1878,7 +1902,8 @@ namespace HMT.Forms {
                 Size = DarkTheme.Scale(new Size(540, 20)),
                 AutoSize = true,
                 Visible = false,
-                Font = DarkTheme.GetScaledFont(10f)
+                Font = DarkTheme.GetScaledFont(10f),
+                UseMnemonic = false
             };
             this.Controls.Add(lblMsDetail);
 
@@ -1979,6 +2004,7 @@ namespace HMT.Forms {
             lblDetail.Text = "Checking internet connectivity...";
             progressBar.Value = 15;
 
+            bool loadingPhaseActive = true;
             try {
                 // 1. Proactive internet connectivity check
                 var netCheck = await NetworkConnectivityHelper.CheckInternetAccessAsync();
@@ -1994,7 +2020,7 @@ namespace HMT.Forms {
                 }
 
                 var statusProgress = new Progress<string>(msg => {
-                    if (!this.IsDisposed) {
+                    if (!this.IsDisposed && loadingPhaseActive) {
                         lblDetail.Text = msg;
                     }
                 });
@@ -2007,6 +2033,7 @@ namespace HMT.Forms {
                 var catalog = await catalogTask;
                 progressBar.Value = 80;
                 await wingetPrepTask;
+                loadingPhaseActive = false;
 
                 // 3. Dynamically populate tabs from parsed manifest
                 BuildDynamicTabsFromCatalog(catalog);
@@ -2041,6 +2068,7 @@ namespace HMT.Forms {
                 btnInstall.Enabled = true;
                 DarkTheme.ShowStyledMessageBox("Software Catalog Load Failed", ex.Message, false);
             } finally {
+                loadingPhaseActive = false;
                 isLoadingCatalog = false;
             }
         }
@@ -2098,6 +2126,7 @@ namespace HMT.Forms {
                             AutoSize = true,
                             Font = DarkTheme.GetScaledFont(10.5f),
                             Margin = DarkTheme.Scale(new Padding(0, 0, 0, 4)),
+                            UseMnemonic = false,
                             Tag = prog
                         };
                         if (i < half) {
@@ -2186,10 +2215,13 @@ namespace HMT.Forms {
                 msProgressBar.Visible = true;
 
                 bool isAll = officeItem.Type == "MSOffice";
+                bool msProgressActive = true;
                 var msProgress = new Progress<BloatProgressInfo>(info => {
-                    lblMsStatus.Text = info.Status;
-                    lblMsDetail.Text = info.Detail;
-                    msProgressBar.Value = info.ProgressPercentage;
+                    if (!this.IsDisposed && msProgressActive) {
+                        lblMsStatus.Text = info.Status;
+                        lblMsDetail.Text = info.Detail;
+                        msProgressBar.Value = info.ProgressPercentage;
+                    }
                 });
 
                 officeTask = Task.Run(async () => {
@@ -2213,6 +2245,8 @@ namespace HMT.Forms {
                                 }));
                             } catch { }
                         }
+                    } finally {
+                        msProgressActive = false;
                     }
                 });
             }
@@ -2243,11 +2277,14 @@ namespace HMT.Forms {
                 currentProgCts = new CancellationTokenSource();
                 btnSkip.Enabled = true;
 
+                bool progProgressActive = true;
                 var progProgress = new Progress<ProgramProgressInfo>(info => {
-                    lblStatus.Text = info.StatusText;
-                    lblDetail.Text = info.DetailText;
-                    int subPct = (int)(((i + (info.ProgressPercentage / 100.0)) / Math.Max(1, totalWingetCount)) * 100);
-                    progressBar.Value = Math.Max(0, Math.Min(100, subPct));
+                    if (!this.IsDisposed && progProgressActive) {
+                        lblStatus.Text = info.StatusText;
+                        lblDetail.Text = info.DetailText;
+                        int subPct = (int)(((i + (info.ProgressPercentage / 100.0)) / Math.Max(1, totalWingetCount)) * 100);
+                        progressBar.Value = Math.Max(0, Math.Min(100, subPct));
+                    }
                 });
 
                 try {
@@ -2263,6 +2300,7 @@ namespace HMT.Forms {
                     lblStatus.Text = "Failed: " + item.Name;
                     lblDetail.Text = ex.Message;
                 } finally {
+                    progProgressActive = false;
                     if (currentProgCts != null) {
                         try { currentProgCts.Dispose(); } catch { }
                         currentProgCts = null;
@@ -2342,7 +2380,8 @@ namespace HMT.Forms {
                 Size = DarkTheme.Scale(new Size(270, 24)),
                 ForeColor = DarkTheme.TextMuted,
                 Font = DarkTheme.GetScaledFont(9.5f),
-                Text = ""
+                Text = "",
+                UseMnemonic = false
             };
 
             btnFetchOnline.Click += async (s, e) => {
@@ -2459,13 +2498,19 @@ namespace HMT.Forms {
                     return;
                 }
 
+                bool fetchActive = true;
                 var progress = new Progress<string>(msg => {
-                    if (!this.IsDisposed) {
+                    if (!this.IsDisposed && fetchActive) {
                         statusLabel.Text = msg;
                     }
                 });
 
-                var tools = await ToolVersionResolver.FetchRemoteToolsCatalogAsync(progress, true);
+                List<ExternalToolItem> tools;
+                try {
+                    tools = await ToolVersionResolver.FetchRemoteToolsCatalogAsync(progress, true);
+                } finally {
+                    fetchActive = false;
+                }
                 if (tools == null || tools.Count == 0) {
                     statusLabel.ForeColor = DarkTheme.AccentDanger;
                     statusLabel.Text = "No online tools found in manifest.";
@@ -2554,7 +2599,7 @@ namespace HMT.Forms {
                         LaunchStandaloneConsoleTool(tool.Name, tool.Target, tool.Arguments);
                     }
                 } else if (tool.ActionType == "Download") {
-                    DarkTheme.LaunchModelessForm(() => new DownloadDialogForm(tool.Name, tool.Description, tool.DownloadUrl, tool.ExeInsideArchive));
+                    DarkTheme.LaunchModelessForm(() => new DownloadDialogForm(tool.Name, tool.Description, tool.DownloadUrl, tool.ExeInsideArchive, tool.Sha256));
                 } else if (tool.ActionType == "InternalDialog") {
                     switch (tool.Target) {
                         case "storage_health":
@@ -2673,12 +2718,22 @@ namespace HMT.Forms {
                                 }));
                                 return;
                             }
-                            string tempScript = Path.Combine(Path.GetTempPath(), "NinjaOneAgentRemoval.ps1");
+                            string tempScript = Path.Combine(HMT.Engines.HmtSecurityPaths.GetAdminStagingDir("Scripts"), "NinjaOneAgentRemoval.ps1");
                             using (var client = new HttpClient()) {
                                 client.Timeout = TimeSpan.FromSeconds(15);
                                 client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) HatsMultitool");
-                                string scriptText = await client.GetStringAsync("https://hatsthings.com/MultitoolFiles/NinjaOneAgentRemoval.ps1");
-                                File.WriteAllText(tempScript, scriptText, Encoding.UTF8);
+                                using (var resp = await client.GetAsync("https://hatsthings.com/MultitoolFiles/NinjaOneAgentRemoval.ps1")) {
+                                    resp.EnsureSuccessStatusCode();
+                                    if (resp.RequestMessage?.RequestUri == null ||
+                                        !string.Equals(resp.RequestMessage.RequestUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) {
+                                        throw new InvalidOperationException("Refused non-HTTPS response while downloading NinjaOneAgentRemoval.ps1.");
+                                    }
+                                    string scriptText = await resp.Content.ReadAsStringAsync();
+                                    if (string.IsNullOrWhiteSpace(scriptText) || scriptText.TrimStart().StartsWith("<", StringComparison.Ordinal)) {
+                                        throw new InvalidOperationException("Downloaded NinjaOneAgentRemoval.ps1 content was empty or unexpected HTML.");
+                                    }
+                                    File.WriteAllText(tempScript, scriptText, Encoding.UTF8);
+                                }
                             }
                             var psi = new ProcessStartInfo {
                                 FileName = "powershell.exe",
@@ -2707,7 +2762,7 @@ namespace HMT.Forms {
         private Button btnCancel;
         private CancellationTokenSource cts = new CancellationTokenSource();
 
-        public DownloadDialogForm(string toolName, string description, string downloadUrl, string exeInsideArchive) {
+        public DownloadDialogForm(string toolName, string description, string downloadUrl, string exeInsideArchive, string expectedSha256 = "") {
             this.Text = "Downloading " + toolName;
             this.BackColor = DarkTheme.Background;
             this.AutoScaleDimensions = new SizeF(96F, 96F);
@@ -2768,6 +2823,7 @@ namespace HMT.Forms {
 
                     string effectiveUrl = downloadUrl;
                     string effectiveExe = exeInsideArchive;
+                    string effectiveSha256 = (expectedSha256 ?? string.Empty).Trim().ToLowerInvariant();
 
                     Func<string> findTargetExe = () => {
                         if (string.IsNullOrEmpty(effectiveExe)) return null;
@@ -2795,7 +2851,28 @@ namespace HMT.Forms {
                         return null;
                     };
 
+                    Func<string, string> computeFileSha256 = (filePath) => {
+                        using (var sha = SHA256.Create())
+                        using (var stream = File.OpenRead(filePath)) {
+                            byte[] digest = sha.ComputeHash(stream);
+                            return BitConverter.ToString(digest).Replace("-", "").ToLowerInvariant();
+                        }
+                    };
+
                     string targetExe = findTargetExe();
+                    if (targetExe != null && !string.IsNullOrEmpty(effectiveSha256) &&
+                        !string.IsNullOrEmpty(effectiveUrl) && !effectiveUrl.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) {
+                        try {
+                            string cachedHash = computeFileSha256(targetExe);
+                            if (!string.Equals(cachedHash, effectiveSha256, StringComparison.OrdinalIgnoreCase)) {
+                                File.Delete(targetExe);
+                                targetExe = null;
+                            }
+                        } catch {
+                            targetExe = null;
+                        }
+                    }
+
                     if (targetExe == null) {
                         lblStatus.Text = "Checking internet connectivity...";
                         var netCheck = await NetworkConnectivityHelper.CheckInternetAccessAsync();
@@ -2805,14 +2882,23 @@ namespace HMT.Forms {
 
                         try {
                             lblStatus.Text = "Checking latest version for " + toolName + "...";
-                            var resolved = await ToolVersionResolver.ResolveToolAsync(toolName, downloadUrl, exeInsideArchive);
+                            var resolved = await ToolVersionResolver.ResolveToolAsync(toolName, downloadUrl, exeInsideArchive, expectedSha256);
                             if (resolved != null && !string.IsNullOrEmpty(resolved.DownloadUrl)) {
                                 effectiveUrl = resolved.DownloadUrl;
                                 if (!string.IsNullOrEmpty(resolved.ExeInsideArchive)) {
                                     effectiveExe = resolved.ExeInsideArchive;
                                 }
+                                if (!string.IsNullOrEmpty(resolved.Sha256)) {
+                                    effectiveSha256 = resolved.Sha256.Trim().ToLowerInvariant();
+                                }
                             }
                         } catch { }
+
+                        Uri parsedDownloadUri;
+                        if (!Uri.TryCreate(effectiveUrl, UriKind.Absolute, out parsedDownloadUri) ||
+                            !string.Equals(parsedDownloadUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) {
+                            throw new InvalidOperationException("Refused non-HTTPS download URL for " + toolName + ".");
+                        }
 
                         lblStatus.Text = "Connecting to download server...";
                         using (var handler = new HttpClientHandler { AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate })
@@ -2821,6 +2907,10 @@ namespace HMT.Forms {
                             client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0");
                             using (var resp = await client.GetAsync(effectiveUrl, HttpCompletionOption.ResponseHeadersRead, cts.Token)) {
                                 resp.EnsureSuccessStatusCode();
+                                if (resp.RequestMessage?.RequestUri == null ||
+                                    !string.Equals(resp.RequestMessage.RequestUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) {
+                                    throw new InvalidOperationException("Download redirected to a non-HTTPS URL for " + toolName + ".");
+                                }
                                 long total = resp.Content.Headers.ContentLength ?? -1L;
 
                                 string fileName = null;
@@ -2841,76 +2931,105 @@ namespace HMT.Forms {
                                 }
 
                                 string downloadFile = Path.Combine(targetFolder, fileName);
-                                using (var stream = await resp.Content.ReadAsStreamAsync())
-                                using (var fs = new FileStream(downloadFile, FileMode.Create, FileAccess.Write, FileShare.None, 262144, true)) {
-                                    byte[] buf = new byte[262144];
-                                    long totalRead = 0;
-                                    long lastBytes = 0;
-                                    int read;
-                                    var swUi = Stopwatch.StartNew();
-                                    var swWindow = Stopwatch.StartNew();
-                                    double speedMbps = 0.0;
-                                    while ((read = await stream.ReadAsync(buf, 0, buf.Length, cts.Token)) > 0) {
-                                        await fs.WriteAsync(buf, 0, read, cts.Token);
-                                        totalRead += read;
+                                string tempPart = Path.Combine(targetFolder, ".download-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".part");
+                                try {
+                                    using (var stream = await resp.Content.ReadAsStreamAsync())
+                                    using (var fs = new FileStream(tempPart, FileMode.Create, FileAccess.Write, FileShare.None, 262144, true)) {
+                                        byte[] buf = new byte[262144];
+                                        long totalRead = 0;
+                                        long lastBytes = 0;
+                                        int read;
+                                        var swUi = Stopwatch.StartNew();
+                                        var swWindow = Stopwatch.StartNew();
+                                        double speedMbps = 0.0;
+                                        while ((read = await stream.ReadAsync(buf, 0, buf.Length, cts.Token)) > 0) {
+                                            await fs.WriteAsync(buf, 0, read, cts.Token);
+                                            totalRead += read;
 
-                                        if (swUi.ElapsedMilliseconds >= 150) {
-                                            swUi.Restart();
-                                            double winSec = Math.Max(0.05, swWindow.Elapsed.TotalSeconds);
-                                            long delta = totalRead - lastBytes;
-                                            lastBytes = totalRead;
-                                            swWindow.Restart();
-                                            speedMbps = ((delta * 8.0) / 1048576.0) / winSec;
+                                            if (swUi.ElapsedMilliseconds >= 150) {
+                                                swUi.Restart();
+                                                double winSec = Math.Max(0.05, swWindow.Elapsed.TotalSeconds);
+                                                long delta = totalRead - lastBytes;
+                                                lastBytes = totalRead;
+                                                swWindow.Restart();
+                                                speedMbps = ((delta * 8.0) / 1048576.0) / winSec;
 
-                                            if (total > 0) {
-                                                int pct = (int)((totalRead * 100) / total);
-                                                progressBar.Value = pct;
-                                                lblStatus.Text = string.Format("Downloading... {0}% ({1:F1} MB / {2:F1} MB @ {3:F1} Mbps)", pct, totalRead / 1048576.0, total / 1048576.0, speedMbps);
-                                            } else {
-                                                lblStatus.Text = string.Format("Downloading... {0:F1} MB @ {1:F1} Mbps", totalRead / 1048576.0, speedMbps);
+                                                if (total > 0) {
+                                                    int pct = (int)((totalRead * 100) / total);
+                                                    progressBar.Value = pct;
+                                                    lblStatus.Text = string.Format("Downloading... {0}% ({1:F1} MB / {2:F1} MB @ {3:F1} Mbps)", pct, totalRead / 1048576.0, total / 1048576.0, speedMbps);
+                                                } else {
+                                                    lblStatus.Text = string.Format("Downloading... {0:F1} MB @ {1:F1} Mbps", totalRead / 1048576.0, speedMbps);
+                                                }
                                             }
                                         }
                                     }
-                                }
 
-                                if (downloadFile.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) {
-                                    lblStatus.Text = "Extracting files...";
-                                    await Task.Run(() => {
-                                        // Zip-slip protection: every entry must resolve to a path inside the target folder.
-                                        string extractRoot = Path.GetFullPath(targetFolder);
-                                        if (!extractRoot.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal)) {
-                                            extractRoot += Path.DirectorySeparatorChar;
+                                    if (!string.IsNullOrEmpty(effectiveSha256)) {
+                                        lblStatus.Text = "Verifying download integrity...";
+                                        string actualHash = await Task.Run(() => computeFileSha256(tempPart), cts.Token);
+                                        if (!string.Equals(actualHash, effectiveSha256, StringComparison.OrdinalIgnoreCase)) {
+                                            throw new InvalidOperationException("Integrity verification failed: SHA-256 checksum mismatch for " + toolName + ".");
                                         }
-                                        using (var zipStream = File.OpenRead(downloadFile))
-                                        using (var archive = new ZipArchive(zipStream, ZipArchiveMode.Read)) {
-                                            // Validate the whole archive first so a malicious entry aborts before anything is written.
-                                            foreach (var entry in archive.Entries) {
-                                                string checkPath = Path.GetFullPath(Path.Combine(extractRoot, entry.FullName.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar)));
-                                                if (!checkPath.StartsWith(extractRoot, StringComparison.OrdinalIgnoreCase)) {
-                                                    throw new InvalidOperationException("The downloaded archive was rejected because the entry '" + entry.FullName + "' would be extracted outside the destination folder.");
+                                    }
+
+                                    bool isZip = downloadFile.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
+                                    bool isExe = downloadFile.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+                                    byte[] magic = new byte[2];
+                                    int magicRead = 0;
+                                    using (var hdrStream = File.OpenRead(tempPart)) {
+                                        magicRead = hdrStream.Read(magic, 0, 2);
+                                    }
+                                    if (magicRead < 2 ||
+                                        (isZip && (magic[0] != 0x50 || magic[1] != 0x4B)) ||
+                                        (isExe && (magic[0] != 0x4D || magic[1] != 0x5A))) {
+                                        throw new InvalidOperationException("Downloaded file for " + toolName + " failed format validation (unexpected file header).");
+                                    }
+
+                                    if (isZip) {
+                                        lblStatus.Text = "Extracting files...";
+                                        await Task.Run(() => {
+                                            // Zip-slip protection: every entry must resolve to a path inside the target folder.
+                                            string extractRoot = Path.GetFullPath(targetFolder);
+                                            if (!extractRoot.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal)) {
+                                                extractRoot += Path.DirectorySeparatorChar;
+                                            }
+                                            using (var zipStream = File.OpenRead(tempPart))
+                                            using (var archive = new ZipArchive(zipStream, ZipArchiveMode.Read)) {
+                                                // Validate the whole archive first so a malicious entry aborts before anything is written.
+                                                foreach (var entry in archive.Entries) {
+                                                    string checkPath = Path.GetFullPath(Path.Combine(extractRoot, entry.FullName.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar)));
+                                                    if (!checkPath.StartsWith(extractRoot, StringComparison.OrdinalIgnoreCase)) {
+                                                        throw new InvalidOperationException("The downloaded archive was rejected because the entry '" + entry.FullName + "' would be extracted outside the destination folder.");
+                                                    }
+                                                }
+                                                foreach (var entry in archive.Entries) {
+                                                    string normalizedPath = entry.FullName.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
+                                                    string destPath = Path.GetFullPath(Path.Combine(extractRoot, normalizedPath));
+                                                    if (!destPath.StartsWith(extractRoot, StringComparison.OrdinalIgnoreCase)) {
+                                                        continue;
+                                                    }
+                                                    if (string.IsNullOrEmpty(entry.Name) || entry.FullName.EndsWith("/") || entry.FullName.EndsWith("\\")) {
+                                                        if (!Directory.Exists(destPath)) Directory.CreateDirectory(destPath);
+                                                        continue;
+                                                    }
+                                                    string parent = Path.GetDirectoryName(destPath);
+                                                    if (!string.IsNullOrEmpty(parent) && !Directory.Exists(parent)) {
+                                                        Directory.CreateDirectory(parent);
+                                                    }
+                                                    using (var entryStream = entry.Open())
+                                                    using (var outStream = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None)) {
+                                                        entryStream.CopyTo(outStream);
+                                                    }
                                                 }
                                             }
-                                            foreach (var entry in archive.Entries) {
-                                                string normalizedPath = entry.FullName.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
-                                                string destPath = Path.GetFullPath(Path.Combine(extractRoot, normalizedPath));
-                                                if (!destPath.StartsWith(extractRoot, StringComparison.OrdinalIgnoreCase)) {
-                                                    continue;
-                                                }
-                                                if (string.IsNullOrEmpty(entry.Name) || entry.FullName.EndsWith("/") || entry.FullName.EndsWith("\\")) {
-                                                    if (!Directory.Exists(destPath)) Directory.CreateDirectory(destPath);
-                                                    continue;
-                                                }
-                                                string parent = Path.GetDirectoryName(destPath);
-                                                if (!string.IsNullOrEmpty(parent) && !Directory.Exists(parent)) {
-                                                    Directory.CreateDirectory(parent);
-                                                }
-                                                using (var entryStream = entry.Open())
-                                                using (var outStream = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None)) {
-                                                    entryStream.CopyTo(outStream);
-                                                }
-                                            }
-                                        }
-                                    });
+                                        }, cts.Token);
+                                    } else {
+                                        if (File.Exists(downloadFile)) File.Delete(downloadFile);
+                                        File.Move(tempPart, downloadFile);
+                                    }
+                                } finally {
+                                    try { if (File.Exists(tempPart)) File.Delete(tempPart); } catch { }
                                 }
 
                                 targetExe = findTargetExe();
@@ -3021,7 +3140,8 @@ namespace HMT.Forms {
                 Font = DarkTheme.GetScaledFont(12f, FontStyle.Bold),
                 Location = DarkTheme.Scale(new Point(20, 130)),
                 Size = DarkTheme.Scale(new Size(640, 20)),
-                TextAlign = ContentAlignment.MiddleCenter
+                TextAlign = ContentAlignment.MiddleCenter,
+                UseMnemonic = false
             };
             this.Controls.Add(lblPhase);
 
@@ -3448,6 +3568,7 @@ namespace HMT.Forms {
     // --- Storage Health & Benchmark Dashboard Form ---
     public class StorageHealthForm : Form {
         private DarkComboBox cmbDrives;
+        private Button btnRefresh;
         private DarkTabControl shTabs;
         private Label lblCardModel;
         private Label lblCardBus;
@@ -3455,6 +3576,9 @@ namespace HMT.Forms {
         private Label lblCardWrites;
         private Label lblCardWear;
         private DarkListView shLV;
+        private List<StorageDriveHealthInfo> queriedDrives = new List<StorageDriveHealthInfo>();
+        private bool isLoadingDrives;
+        private bool suppressSelectionSync;
         private DarkComboBox cmbBenchTarget;
         private DarkComboBox cmbBenchSize;
         private Button btnSeqBench;
@@ -3494,9 +3618,23 @@ namespace HMT.Forms {
                 Size = DarkTheme.Scale(new Size(530, 28)),
                 Font = DarkTheme.GetScaledFont(10.5f)
             };
+            cmbDrives.SelectedIndexChanged += (s, e) => {
+                if (suppressSelectionSync) return;
+                int idx = cmbDrives.SelectedIndex;
+                UpdateSelectedDriveCard(idx);
+                if (idx >= 0 && idx < shLV.Items.Count) {
+                    suppressSelectionSync = true;
+                    try {
+                        shLV.SelectedIndices.Clear();
+                        shLV.Items[idx].Selected = true;
+                    } finally {
+                        suppressSelectionSync = false;
+                    }
+                }
+            };
             this.Controls.Add(cmbDrives);
 
-            var btnRefresh = new Button {
+            btnRefresh = new Button {
                 Text = "Refresh",
                 Location = DarkTheme.Scale(new Point(705, 9)),
                 Size = DarkTheme.Scale(new Size(115, 30))
@@ -3524,19 +3662,19 @@ namespace HMT.Forms {
             };
             tabHealth.Controls.Add(cardPanel);
 
-            lblCardModel = new Label { Text = "Drive: Selecting...", Font = DarkTheme.GetScaledFont(11f, FontStyle.Bold), ForeColor = DarkTheme.TextMain, Location = DarkTheme.Scale(new Point(15, 10)), Size = DarkTheme.Scale(new Size(460, 22)) };
+            lblCardModel = new Label { Text = "Drive: Scanning storage devices...", Font = DarkTheme.GetScaledFont(11f, FontStyle.Bold), ForeColor = DarkTheme.TextMain, Location = DarkTheme.Scale(new Point(15, 10)), Size = DarkTheme.Scale(new Size(460, 22)), UseMnemonic = false };
             cardPanel.Controls.Add(lblCardModel);
 
-            lblCardBus = new Label { Text = "Interface: --", ForeColor = DarkTheme.TextMuted, Location = DarkTheme.Scale(new Point(15, 38)), Size = DarkTheme.Scale(new Size(220, 20)), Font = DarkTheme.GetScaledFont(10f) };
+            lblCardBus = new Label { Text = "Interface: --", ForeColor = DarkTheme.TextMuted, Location = DarkTheme.Scale(new Point(15, 38)), Size = DarkTheme.Scale(new Size(220, 20)), Font = DarkTheme.GetScaledFont(10f), UseMnemonic = false };
             cardPanel.Controls.Add(lblCardBus);
 
-            lblCardHealth = new Label { Text = "Health: OK (Good)", ForeColor = DarkTheme.AccentSuccess, Location = DarkTheme.Scale(new Point(245, 38)), Size = DarkTheme.Scale(new Size(220, 20)), Font = DarkTheme.GetScaledFont(10.5f, FontStyle.Bold) };
+            lblCardHealth = new Label { Text = "Health: --", ForeColor = DarkTheme.TextMuted, Location = DarkTheme.Scale(new Point(245, 38)), Size = DarkTheme.Scale(new Size(220, 20)), Font = DarkTheme.GetScaledFont(10.5f, FontStyle.Bold), UseMnemonic = false };
             cardPanel.Controls.Add(lblCardHealth);
 
-            lblCardWrites = new Label { Text = "Total Writes: ~12.4 TB", ForeColor = DarkTheme.AccentPrimary, Font = DarkTheme.GetScaledFont(11f, FontStyle.Bold), Location = DarkTheme.Scale(new Point(490, 10)), Size = DarkTheme.Scale(new Size(260, 22)) };
+            lblCardWrites = new Label { Text = "Total Writes: --", ForeColor = DarkTheme.TextMuted, Font = DarkTheme.GetScaledFont(11f, FontStyle.Bold), Location = DarkTheme.Scale(new Point(490, 10)), Size = DarkTheme.Scale(new Size(260, 22)), UseMnemonic = false };
             cardPanel.Controls.Add(lblCardWrites);
 
-            lblCardWear = new Label { Text = "Wearout: 99% Health Remaining", ForeColor = DarkTheme.TextMuted, Location = DarkTheme.Scale(new Point(490, 38)), Size = DarkTheme.Scale(new Size(260, 20)), Font = DarkTheme.GetScaledFont(10f) };
+            lblCardWear = new Label { Text = "Wearout: --", ForeColor = DarkTheme.TextMuted, Location = DarkTheme.Scale(new Point(490, 38)), Size = DarkTheme.Scale(new Size(260, 20)), Font = DarkTheme.GetScaledFont(10f), UseMnemonic = false };
             cardPanel.Controls.Add(lblCardWear);
 
             shLV = new DarkListView {
@@ -3544,14 +3682,28 @@ namespace HMT.Forms {
                 Size = DarkTheme.Scale(new Size(776, 335)),
                 Font = DarkTheme.GetScaledFont(10.5f)
             };
-            shLV.Columns.Add("Disk #", DarkTheme.Scale(55));
-            shLV.Columns.Add("Model", DarkTheme.Scale(210));
-            shLV.Columns.Add("Bus / Type", DarkTheme.Scale(100));
-            shLV.Columns.Add("Media", DarkTheme.Scale(75));
-            shLV.Columns.Add("Size", DarkTheme.Scale(75));
-            shLV.Columns.Add("Wearout", DarkTheme.Scale(70));
-            shLV.Columns.Add("Total Writes", DarkTheme.Scale(95));
-            shLV.Columns.Add("Health", DarkTheme.Scale(80));
+            shLV.Columns.Add("Disk #", DarkTheme.Scale(50));
+            shLV.Columns.Add("Model", DarkTheme.Scale(175));
+            shLV.Columns.Add("Bus / Type", DarkTheme.Scale(80));
+            shLV.Columns.Add("Media", DarkTheme.Scale(60));
+            shLV.Columns.Add("Size", DarkTheme.Scale(70));
+            shLV.Columns.Add("Wearout", DarkTheme.Scale(85));
+            shLV.Columns.Add("Total Writes", DarkTheme.Scale(90));
+            shLV.Columns.Add("Temp", DarkTheme.Scale(65));
+            shLV.Columns.Add("Health", DarkTheme.Scale(85));
+            shLV.SelectedIndexChanged += (s, e) => {
+                if (suppressSelectionSync || shLV.SelectedIndices.Count == 0) return;
+                int idx = shLV.SelectedIndices[0];
+                UpdateSelectedDriveCard(idx);
+                if (idx >= 0 && idx < cmbDrives.Items.Count) {
+                    suppressSelectionSync = true;
+                    try {
+                        cmbDrives.SelectedIndex = idx;
+                    } finally {
+                        suppressSelectionSync = false;
+                    }
+                }
+            };
             tabHealth.Controls.Add(shLV);
 
             // Tab 2: Drive Speed Benchmark
@@ -3654,37 +3806,114 @@ namespace HMT.Forms {
             return lVal;
         }
 
-        private void LoadDrives() {
-            cmbDrives.Items.Clear();
-            shLV.Items.Clear();
-
-            for (int i = 0; i < 8; i++) {
-                try {
-                    var info = DriveInterop.QueryPhysicalDriveInfo(i);
-                    if (info.Success) {
-                        string name = string.Format("Drive {0}: {1} {2} ({3})", i, info.VendorId, info.ProductId, info.BusTypeName);
-                        cmbDrives.Items.Add(name);
-
-                        var lvi = new ListViewItem(i.ToString());
-                        lvi.SubItems.Add((info.VendorId + " " + info.ProductId).Trim());
-                        lvi.SubItems.Add(info.BusTypeName);
-                        lvi.SubItems.Add(info.IsSSD ? "SSD" : "HDD");
-                        lvi.SubItems.Add(!string.IsNullOrEmpty(info.CapacityText) ? info.CapacityText : "~512 GB");
-                        lvi.SubItems.Add("99%");
-                        lvi.SubItems.Add("12.4 TB");
-                        lvi.SubItems.Add("Good (OK)");
-                        shLV.Items.Add(lvi);
-                    }
-                } catch { }
+        private void UpdateSelectedDriveCard(int index) {
+            if (index < 0 || index >= queriedDrives.Count) {
+                lblCardModel.Text = "Drive: No physical drives reported by WMI";
+                lblCardBus.Text = "Interface: Unavailable";
+                lblCardHealth.Text = "Health: Unavailable";
+                lblCardHealth.ForeColor = DarkTheme.TextMuted;
+                lblCardWrites.Text = "Total Writes: Unavailable";
+                lblCardWrites.ForeColor = DarkTheme.TextMuted;
+                lblCardWear.Text = "Wearout: Unavailable";
+                lblCardWear.ForeColor = DarkTheme.TextMuted;
+                return;
             }
 
-            if (cmbDrives.Items.Count > 0) {
-                cmbDrives.SelectedIndex = 0;
-                lblCardModel.Text = "Drive: " + cmbDrives.SelectedItem.ToString();
-                lblCardBus.Text = "Interface: NVMe / PCIe Gen4";
-            } else {
-                cmbDrives.Items.Add("Drive 0: Primary System Drive (NVMe/SATA)");
-                cmbDrives.SelectedIndex = 0;
+            var info = queriedDrives[index];
+            lblCardModel.Text = "Drive: " + info.DisplayName;
+            string busSummary = info.BusType;
+            if (!string.IsNullOrWhiteSpace(info.MediaType) && !string.Equals(info.MediaType, "Unknown", StringComparison.OrdinalIgnoreCase)) {
+                busSummary += " • " + info.MediaType;
+            }
+            if (info.TemperatureCelsius.HasValue) {
+                busSummary += " • " + info.TemperatureText;
+            }
+            lblCardBus.Text = "Interface: " + busSummary;
+
+            lblCardHealth.Text = "Health: " + info.HealthStatus;
+            switch (info.HealthSeverity) {
+                case 1:
+                    lblCardHealth.ForeColor = DarkTheme.AccentSuccess;
+                    break;
+                case 2:
+                    lblCardHealth.ForeColor = DarkTheme.AccentWarning;
+                    break;
+                case 3:
+                    lblCardHealth.ForeColor = DarkTheme.AccentDanger;
+                    break;
+                default:
+                    lblCardHealth.ForeColor = DarkTheme.TextMuted;
+                    break;
+            }
+
+            string writesText = info.TotalWritesText;
+            lblCardWrites.Text = "Total Writes: " + writesText;
+            lblCardWrites.ForeColor = info.TotalBytesWritten.HasValue ? DarkTheme.AccentPrimary : DarkTheme.TextMuted;
+
+            lblCardWear.Text = "Wearout: " + info.CardWearoutText;
+            lblCardWear.ForeColor = info.HealthRemainingPercent.HasValue ? DarkTheme.TextMain : DarkTheme.TextMuted;
+        }
+
+        private async void LoadDrives() {
+            if (isLoadingDrives) return;
+            isLoadingDrives = true;
+            if (btnRefresh != null) btnRefresh.Enabled = false;
+            lblCardModel.Text = "Drive: Scanning storage devices...";
+            lblCardBus.Text = "Interface: --";
+            lblCardHealth.Text = "Health: --";
+            lblCardHealth.ForeColor = DarkTheme.TextMuted;
+            lblCardWrites.Text = "Total Writes: --";
+            lblCardWrites.ForeColor = DarkTheme.TextMuted;
+            lblCardWear.Text = "Wearout: --";
+            lblCardWear.ForeColor = DarkTheme.TextMuted;
+
+            try {
+                var drives = await Task.Run(() => StorageHealthEngine.QueryPhysicalDrives());
+                if (this.IsDisposed) return;
+
+                suppressSelectionSync = true;
+                try {
+                    queriedDrives = drives ?? new List<StorageDriveHealthInfo>();
+                    cmbDrives.Items.Clear();
+                    shLV.Items.Clear();
+
+                    foreach (var info in queriedDrives) {
+                        cmbDrives.Items.Add(info.DisplayName);
+
+                        var lvi = new ListViewItem(info.DiskIndex.ToString());
+                        lvi.SubItems.Add(info.Model);
+                        lvi.SubItems.Add(info.BusType);
+                        lvi.SubItems.Add(info.MediaType);
+                        lvi.SubItems.Add(info.CapacityText);
+                        lvi.SubItems.Add(info.WearoutText);
+                        lvi.SubItems.Add(info.TotalWritesText);
+                        lvi.SubItems.Add(info.TemperatureText);
+                        lvi.SubItems.Add(info.HealthStatus);
+                        shLV.Items.Add(lvi);
+                    }
+
+                    if (queriedDrives.Count > 0) {
+                        cmbDrives.SelectedIndex = 0;
+                        shLV.Items[0].Selected = true;
+                        UpdateSelectedDriveCard(0);
+                    } else {
+                        UpdateSelectedDriveCard(-1);
+                    }
+                } finally {
+                    suppressSelectionSync = false;
+                }
+            } catch {
+                if (!this.IsDisposed) {
+                    queriedDrives.Clear();
+                    cmbDrives.Items.Clear();
+                    shLV.Items.Clear();
+                    UpdateSelectedDriveCard(-1);
+                }
+            } finally {
+                isLoadingDrives = false;
+                if (!this.IsDisposed && btnRefresh != null) {
+                    btnRefresh.Enabled = true;
+                }
             }
         }
 
@@ -4230,9 +4459,35 @@ namespace HMT.Forms {
 
                 string combinedOutput = statusOutput + "\n" + protectorsOutput;
 
-                // Extract all 48-digit numerical passwords and IDs
-                var keyMatches = Regex.Matches(protectorsOutput, @"\b(\d{6}-\d{6}-\d{6}-\d{6}-\d{6}-\d{6}-\d{6}-\d{6})\b");
-                var idMatches = Regex.Matches(protectorsOutput, @"ID:\s*(\{[A-Fa-f0-9\-]+\})");
+                // Parse protectors per block so TPM / External Key IDs never misalign with 48-digit recovery passwords
+                var protectorBlockSplit = new Regex(
+                    @"(?=(?:^|\r?\n)[ \t]*(?:Numerical Password|TPM(?:\s+And\s+[^:\r\n]+)?|External Key|Startup Key|Password|Data Recovery Agent|Certificate Based Data Recovery Agent)\s*:)",
+                    RegexOptions.IgnoreCase);
+                string[] blocks = protectorBlockSplit.Split(protectorsOutput ?? "");
+                var parsedNumericalKeys = new List<Tuple<string, string>>();
+                string parsedTpmId = null;
+                bool foundTpmProtector = false;
+                int keyIndex = 0;
+
+                foreach (string rawBlock in blocks) {
+                    string block = rawBlock.Trim();
+                    if (string.IsNullOrEmpty(block)) continue;
+                    var blockIdMatch = Regex.Match(block, @"ID:\s*(\{[A-Fa-f0-9\-]+\})");
+                    var blockKeyMatch = Regex.Match(block, @"\b(\d{6}-\d{6}-\d{6}-\d{6}-\d{6}-\d{6}-\d{6}-\d{6})\b");
+                    if (Regex.IsMatch(block, @"^Numerical Password\s*:", RegexOptions.IgnoreCase) || blockKeyMatch.Success) {
+                        if (blockKeyMatch.Success) {
+                            keyIndex++;
+                            string kVal = blockKeyMatch.Groups[1].Value;
+                            string kId = blockIdMatch.Success ? blockIdMatch.Groups[1].Value : string.Format("Key-{0}", keyIndex);
+                            parsedNumericalKeys.Add(Tuple.Create(kVal, kId));
+                        }
+                    } else if (Regex.IsMatch(block, @"^TPM(?:\s+And\s+[^:\r\n]+)?\s*:", RegexOptions.IgnoreCase)) {
+                        foundTpmProtector = true;
+                        if (parsedTpmId == null) {
+                            parsedTpmId = blockIdMatch.Success ? blockIdMatch.Groups[1].Value : "TPM-AutoUnlock";
+                        }
+                    }
+                }
 
                 // Capture currently selected protector ID to preserve selection across timer refreshes
                 string selectedId = (lvProtectors.SelectedItems.Count > 0 && lvProtectors.SelectedItems[0].SubItems.Count > 2)
@@ -4241,9 +4496,9 @@ namespace HMT.Forms {
 
                 lvProtectors.BeginUpdate();
                 lvProtectors.Items.Clear();
-                for (int i = 0; i < keyMatches.Count; i++) {
-                    string keyVal = keyMatches[i].Groups[1].Value;
-                    string keyId = (i < idMatches.Count) ? idMatches[i].Groups[1].Value : string.Format("Key-{0}", i + 1);
+                foreach (var entry in parsedNumericalKeys) {
+                    string keyVal = entry.Item1;
+                    string keyId = entry.Item2;
                     var lvi = new ListViewItem("Numerical Password");
                     lvi.SubItems.Add(keyVal);
                     lvi.SubItems.Add(keyId);
@@ -4260,11 +4515,10 @@ namespace HMT.Forms {
                     txtRecoveryKey.Text = "No 48-digit numerical password found.";
                 }
 
-                if (combinedOutput.IndexOf("TPM", StringComparison.OrdinalIgnoreCase) >= 0) {
+                if (foundTpmProtector || combinedOutput.IndexOf("TPM", StringComparison.OrdinalIgnoreCase) >= 0) {
                     var lvi = new ListViewItem("TPM");
                     lvi.SubItems.Add("Hardware Trusted Platform Module Security Chip");
-                    var tpmIdMatch = Regex.Match(protectorsOutput, @"TPM:[\s\S]*?ID:\s*(\{[A-Fa-f0-9\-]+\})");
-                    string tpmId = tpmIdMatch.Success ? tpmIdMatch.Groups[1].Value : "TPM-AutoUnlock";
+                    string tpmId = parsedTpmId ?? "TPM-AutoUnlock";
                     lvi.SubItems.Add(tpmId);
                     if (selectedId != null && tpmId.Equals(selectedId, StringComparison.OrdinalIgnoreCase)) {
                         lvi.Selected = true;
@@ -4578,7 +4832,8 @@ namespace HMT.Forms {
                 ForeColor = DarkTheme.TextMain,
                 Location = DarkTheme.Scale(new Point(20, 20)),
                 Size = DarkTheme.Scale(new Size(480, 24)),
-                Font = DarkTheme.GetScaledFont(11.5f, FontStyle.Bold)
+                Font = DarkTheme.GetScaledFont(11.5f, FontStyle.Bold),
+                UseMnemonic = false
             };
             this.Controls.Add(lblStatus);
 
@@ -4587,7 +4842,8 @@ namespace HMT.Forms {
                 ForeColor = DarkTheme.TextMuted,
                 Location = DarkTheme.Scale(new Point(20, 50)),
                 Size = DarkTheme.Scale(new Size(480, 22)),
-                Font = DarkTheme.GetScaledFont(10.5f)
+                Font = DarkTheme.GetScaledFont(10.5f),
+                UseMnemonic = false
             };
             this.Controls.Add(lblDetail);
 

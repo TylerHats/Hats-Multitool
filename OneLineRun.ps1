@@ -34,6 +34,40 @@ function Get-HMTLatestRelease {
 	return @{ Version = ($release.tag_name -replace '^[vV]', ''); Url = $asset.browser_download_url; Name = $asset.name }
 }
 
+function Get-HMTGitHubRedirectRelease {
+	# Redirect fallback: avoids GitHub REST API 60/hr limit by following /releases/latest Location header.
+	try {
+		$req = [System.Net.HttpWebRequest]::Create("https://github.com/TylerHats/Hats-Multitool/releases/latest")
+		$req.Method = "GET"
+		$req.AllowAutoRedirect = $false
+		$req.Timeout = 15000
+		$req.UserAgent = "HatsMultitool-OneLineRun"
+		$loc = $null
+		try {
+			$resp = $req.GetResponse()
+			try {
+				$loc = $resp.Headers["Location"]
+			} finally {
+				$resp.Close()
+			}
+		} catch [System.Net.WebException] {
+			if ($_.Exception.Response) {
+				$loc = $_.Exception.Response.Headers["Location"]
+				try { $_.Exception.Response.Close() } catch { }
+			}
+		}
+		if ($loc -and $loc -match '/releases/tag/[vV]?(\d+(?:\.\d+){1,3})(?:[/?#]|$)') {
+			$verStr = $Matches[1]
+			return @{
+				Version = $verStr
+				Url = "https://github.com/TylerHats/Hats-Multitool/releases/download/v$verStr/Hats-Multitool-v$verStr.exe"
+				Name = "Hats-Multitool-v$verStr.exe"
+			}
+		}
+	} catch { }
+	return $null
+}
+
 function Get-HMTFallbackRelease {
 	# Backup source: the version file on hatsthings.com and the standard GitHub download URL for that version.
 	try {
@@ -89,7 +123,97 @@ function Test-HMTSignature {
 	if ($cn.Count -ne 1 -or $o.Count -ne 1 -or -not [string]::Equals($cn[0], $ExpectedPublisher, [StringComparison]::Ordinal) -or -not [string]::Equals($o[0], $ExpectedPublisher, [StringComparison]::Ordinal)) {
 		return "The file is signed, but not by $ExpectedPublisher. Signed by: $($sig.SignerCertificate.Subject)"
 	}
+	try {
+		$prodName = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($Path).ProductName
+		if ([string]::IsNullOrWhiteSpace($prodName) -or $prodName.IndexOf("Hat's Multitool", [StringComparison]::OrdinalIgnoreCase) -lt 0) {
+			return "The signed file is not Hat's Multitool (ProductName: $prodName)."
+		}
+	} catch {
+		return "Could not verify file ProductName metadata."
+	}
 	return $null
+}
+
+function Get-HMTDownloadsFolder {
+	try {
+		$shell = New-Object -ComObject Shell.Application
+		$ns = $shell.Namespace('shell:Downloads')
+		if ($ns -and $ns.Self -and -not [string]::IsNullOrWhiteSpace($ns.Self.Path) -and (Test-Path -LiteralPath $ns.Self.Path)) {
+			return $ns.Self.Path
+		}
+	} catch { }
+	if ($env:USERPROFILE) {
+		$userDownloads = Join-Path $env:USERPROFILE "Downloads"
+		try {
+			if (-not (Test-Path -LiteralPath $userDownloads)) {
+				New-Item -ItemType Directory -Path $userDownloads -Force | Out-Null
+			}
+			if (Test-Path -LiteralPath $userDownloads) { return $userDownloads }
+		} catch { }
+	}
+	return $env:TEMP
+}
+
+function Save-HMTFile {
+	param(
+		[string]$Url,
+		[string]$Destination
+	)
+	$headers = @{ "User-Agent" = "HatsMultitool-OneLineRun" }
+
+	# Try 1: .NET WebClient (streams directly to disk and follows GitHub's 302 redirect cleanly)
+	try {
+		if (Test-Path -LiteralPath $Destination) { Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue }
+		$wc = New-Object System.Net.WebClient
+		try {
+			$wc.Headers.Add("User-Agent", "HatsMultitool-OneLineRun")
+			$wc.DownloadFile($Url, $Destination)
+		} finally {
+			$wc.Dispose()
+		}
+		if ((Test-Path -LiteralPath $Destination) -and (Get-Item -LiteralPath $Destination).Length -gt 0) {
+			return $true
+		}
+	} catch {
+		Write-Host "Primary download (WebClient) failed: $($_.Exception.Message)" -ForegroundColor Yellow
+		Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
+	}
+
+	# Try 2: Invoke-WebRequest fallback
+	try {
+		if (Test-Path -LiteralPath $Destination) { Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue }
+		$oldProgress = $ProgressPreference
+		$ProgressPreference = 'SilentlyContinue'
+		try {
+			Invoke-WebRequest -Uri $Url -OutFile $Destination -UseBasicParsing -Headers $headers -MaximumRedirection 10 -ErrorAction Stop
+		} finally {
+			$ProgressPreference = $oldProgress
+		}
+		if ((Test-Path -LiteralPath $Destination) -and (Get-Item -LiteralPath $Destination).Length -gt 0) {
+			return $true
+		}
+	} catch {
+		Write-Host "Fallback 1 download (Invoke-WebRequest) failed: $($_.Exception.Message)" -ForegroundColor Yellow
+		Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
+	}
+
+	# Try 3: Built-in curl.exe fallback (uses native OS Schannel TLS stack independent of .NET)
+	$curlCmd = Get-Command curl.exe -ErrorAction SilentlyContinue
+	if ($curlCmd) {
+		try {
+			if (Test-Path -LiteralPath $Destination) { Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue }
+			& $curlCmd.Source -fsSL --retry 2 -A "HatsMultitool-OneLineRun" -o $Destination $Url
+			if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $Destination) -and (Get-Item -LiteralPath $Destination).Length -gt 0) {
+				return $true
+			}
+			Write-Host "Fallback 2 download (curl.exe) failed with exit code $LASTEXITCODE." -ForegroundColor Yellow
+		} catch {
+			Write-Host "Fallback 2 download (curl.exe) failed: $($_.Exception.Message)" -ForegroundColor Yellow
+		}
+		Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
+	}
+
+	return $false
 }
 
 function Invoke-HMTOneLiner {
@@ -97,12 +221,14 @@ function Invoke-HMTOneLiner {
 	$host.UI.RawUI.BackgroundColor = "Black"
 	Clear-Host
 	$Host.UI.RawUI.WindowTitle = "Hat's Multitool Downloader"
-	try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
-	$shell = New-Object -ComObject Shell.Application
-	$downloadsFolder = $shell.Namespace('shell:Downloads').Self.Path
+	# Enable TLS 1.2 first, then isolate TLS 1.3 (12288) so Windows 7 / 8.1 do not throw before TLS 1.2 is set
+	try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch { }
+	try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor ([Net.SecurityProtocolType]12288) } catch { }
+	$downloadsFolder = Get-HMTDownloadsFolder
 
-	# Find the latest release: GitHub first, then the hatsthings.com version file
+	# Find the latest release: GitHub API first, then GitHub /releases/latest redirect, then hatsthings.com version file
 	$release = Get-HMTLatestRelease
+	if (-not $release) { $release = Get-HMTGitHubRedirectRelease }
 	if (-not $release) { $release = Get-HMTFallbackRelease }
 	if (-not $release) {
 		Write-Host "Unable to determine remote version, please download manually."
@@ -113,26 +239,21 @@ function Invoke-HMTOneLiner {
 
 	Write-Host "Downloading and launching Hat's Multitool v$($release.Version)..."
 	$sourceURL = $release.Url
-	$outputPath = Join-Path $downloadsFolder ([System.IO.Path]::GetFileName($release.Name))
+	$fileName = [System.IO.Path]::GetFileName($release.Name)
+	$outputPath = Join-Path $downloadsFolder $fileName
+	$stagedPath = Join-Path $downloadsFolder ("." + [System.IO.Path]::GetFileNameWithoutExtension($fileName) + "-" + [Guid]::NewGuid().ToString("N").Substring(0, 8) + ".exe")
 
-	Try {
-		Import-Module BitsTransfer
-		Start-BitsTransfer -Source $sourceURL -Destination $outputPath -ErrorAction Stop
-	} catch {
-		Write-Host "Failed to download Hat's Multitool via BITS, falling back..."
-		Try {
-			Invoke-WebRequest -Uri $sourceURL -OutFile $outputPath -UseBasicParsing -ErrorAction Stop
-		} catch {
-			Write-Host "Download completely failed. Please download manually."
-			Pause
-			exit
-		}
+	if (-not (Save-HMTFile -Url $sourceURL -Destination $stagedPath)) {
+		Write-Host "Download completely failed. Please download manually:" -ForegroundColor Red
+		Write-Host "https://github.com/TylerHats/Hats-Multitool/releases/latest"
+		Pause
+		exit
 	}
 
 	# Refuse to run anything that isn't validly signed by the publisher
-	$signatureProblem = Test-HMTSignature -Path $outputPath
+	$signatureProblem = Test-HMTSignature -Path $stagedPath
 	if ($signatureProblem) {
-		Remove-Item -LiteralPath $outputPath -Force -ErrorAction SilentlyContinue
+		Remove-Item -LiteralPath $stagedPath -Force -ErrorAction SilentlyContinue
 		Write-Host ""
 		Write-Host "Hat's Multitool was NOT started, because the download failed its signature check." -ForegroundColor Red
 		Write-Host $signatureProblem -ForegroundColor Red
@@ -142,9 +263,21 @@ function Invoke-HMTOneLiner {
 		exit
 	}
 
+	$launchPath = $stagedPath
+	try {
+		if (Test-Path -LiteralPath $outputPath) {
+			Remove-Item -LiteralPath $outputPath -Force -ErrorAction Stop
+		}
+		Move-Item -LiteralPath $stagedPath -Destination $outputPath -Force -ErrorAction Stop
+		$launchPath = $outputPath
+	} catch {
+		# $outputPath may be locked by an already-running copy; run the verified staged file directly
+		$launchPath = $stagedPath
+	}
+
 	# Launch executable with cleanup-on-exit flag
-	try { Unblock-File -Path $outputPath } catch { Write-Verbose "Unblock-File failed: $_" }
-	Start-Process -FilePath $outputPath -ArgumentList "--cleanup-on-exit" -WorkingDirectory $downloadsFolder
+	try { Unblock-File -LiteralPath $launchPath } catch { Write-Verbose "Unblock-File failed: $_" }
+	Start-Process -FilePath $launchPath -ArgumentList "--cleanup-on-exit" -WorkingDirectory $downloadsFolder
 	exit
 }
 

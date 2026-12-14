@@ -37,7 +37,13 @@ namespace HMT {
 
             // Configure Standard Reliable TLS 1.2 / TLS 1.3 / High Performance Networking
             try {
-                ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)12288;
+                ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+            } catch { }
+            try {
+                // Isolate TLS 1.3 (12288) so Windows 7 / 8.1 does not throw before TLS 1.2 is enabled
+                ServicePointManager.SecurityProtocol |= (SecurityProtocolType)12288;
+            } catch { }
+            try {
                 ServicePointManager.DefaultConnectionLimit = 128;
                 ServicePointManager.Expect100Continue = false;
                 ServicePointManager.UseNagleAlgorithm = false;

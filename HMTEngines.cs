@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
@@ -11,6 +12,9 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Cryptography;
+using System.Security.Principal;
 using System.ServiceProcess;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -19,6 +23,78 @@ using System.Threading.Tasks;
 using Microsoft.Win32;
 
 namespace HMT.Engines {
+    // --- Security Staging Paths & Helpers ---
+    public static class HmtSecurityPaths {
+        public static bool IsProcessElevated() {
+            try {
+                using (var id = WindowsIdentity.GetCurrent()) {
+                    var principal = new WindowsPrincipal(id);
+                    return principal.IsInRole(WindowsBuiltInRole.Administrator);
+                }
+            } catch {
+                return false;
+            }
+        }
+
+        private static bool IsReparsePoint(string path) {
+            try {
+                return Directory.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+            } catch {
+                return false;
+            }
+        }
+
+        private static void HardenAdminDirectory(string path) {
+            if (IsReparsePoint(path)) {
+                throw new UnauthorizedAccessException("Refusing to stage files inside a reparse point directory: " + path);
+            }
+            var ds = new DirectorySecurity();
+            ds.SetAccessRuleProtection(true, false);
+            var adminSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+            var systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+            ds.AddAccessRule(new FileSystemAccessRule(
+                adminSid,
+                FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None,
+                AccessControlType.Allow));
+            ds.AddAccessRule(new FileSystemAccessRule(
+                systemSid,
+                FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None,
+                AccessControlType.Allow));
+            Directory.SetAccessControl(path, ds);
+        }
+
+        public static string GetAdminStagingDir(string subfolder) {
+            string cleanSub = Regex.Replace(subfolder ?? "Temp", @"[^A-Za-z0-9_\-]", "");
+            if (string.IsNullOrEmpty(cleanSub)) cleanSub = "Temp";
+
+            if (IsProcessElevated()) {
+                string progData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+                if (string.IsNullOrWhiteSpace(progData)) progData = @"C:\ProgramData";
+                string baseDir = Path.Combine(progData, "HatsMultitool");
+                string targetDir = Path.Combine(baseDir, cleanSub);
+                try {
+                    if (!Directory.Exists(baseDir)) Directory.CreateDirectory(baseDir);
+                    HardenAdminDirectory(baseDir);
+                    if (!Directory.Exists(targetDir)) Directory.CreateDirectory(targetDir);
+                    HardenAdminDirectory(targetDir);
+                    return targetDir;
+                } catch (Exception ex) {
+                    Logger.Log("Warning hardening ProgramData staging folder: " + ex.Message, "Warning");
+                }
+            }
+
+            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (string.IsNullOrWhiteSpace(localAppData)) localAppData = Path.GetTempPath();
+            string fallbackDir = Path.Combine(localAppData, "HMT", cleanSub);
+            if (!Directory.Exists(fallbackDir)) Directory.CreateDirectory(fallbackDir);
+            return fallbackDir;
+        }
+    }
+
     // --- Logging & Notification ---
     public static class Logger {
         public static event Action<string, string> OnLogMessage;
@@ -38,7 +114,7 @@ namespace HMT.Engines {
         private static readonly string[] ConnectivityProbeUrls = new string[] {
             "http://www.msftconnecttest.com/connecttest.txt",
             "https://raw.githubusercontent.com/TylerHats/Hats-Multitool/main/SoftwareCatalog.json",
-            "https://hatsthings.com/MultitoolFiles/HatsMultitoolVersion.txt"
+            "https://github.com/TylerHats/Hats-Multitool/releases/latest"
         };
 
         public static bool HasActiveNetworkAdapter(out string adapterError) {
@@ -309,16 +385,32 @@ namespace HMT.Engines {
 
         public static void SetTimeZone(string timeZoneId) {
             try {
+                if (string.IsNullOrWhiteSpace(timeZoneId)) {
+                    Logger.Log("Rejected empty time zone identifier.", "Warning");
+                    return;
+                }
+                string cleanId = timeZoneId.Trim();
+                string matchedId = null;
+                foreach (var tz in TimeZoneInfo.GetSystemTimeZones()) {
+                    if (string.Equals(tz.Id, cleanId, StringComparison.OrdinalIgnoreCase)) {
+                        matchedId = tz.Id;
+                        break;
+                    }
+                }
+                if (string.IsNullOrEmpty(matchedId) || matchedId.IndexOf('"') >= 0) {
+                    Logger.Log("Rejected unrecognized time zone identifier: " + cleanId, "Warning");
+                    return;
+                }
                 var psi = new ProcessStartInfo {
                     FileName = "tzutil.exe",
-                    Arguments = string.Format("/s \"{0}\"", timeZoneId),
+                    Arguments = string.Format("/s \"{0}\"", matchedId),
                     CreateNoWindow = true,
                     UseShellExecute = false
                 };
                 using (var proc = Process.Start(psi)) {
                     proc.WaitForExit(5000);
                 }
-                Logger.Log("Set Time Zone to: " + timeZoneId, "Success");
+                Logger.Log("Set Time Zone to: " + matchedId, "Success");
             } catch (Exception ex) {
                 Logger.Log("Failed to set time zone: " + ex.Message, "Error");
             }
@@ -415,7 +507,7 @@ namespace HMT.Engines {
 
             // Inspect local security policy for complexity
             try {
-                string tmpCfg = Path.Combine(Path.GetTempPath(), "hmt_secpol_" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".inf");
+                string tmpCfg = Path.Combine(HmtSecurityPaths.GetAdminStagingDir("SecPol"), "hmt_secpol_" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".inf");
                 var psiSec = new ProcessStartInfo {
                     FileName = "secedit.exe",
                     Arguments = string.Format("/export /cfg \"{0}\" /areas SECURITYPOLICY", tmpCfg),
@@ -524,99 +616,225 @@ namespace HMT.Engines {
             } catch { }
         }
 
+        private static readonly char[] ForbiddenUsernameChars = new char[] {
+            '"', '/', '\\', '[', ']', ':', ';', '|', '=', ',', '+', '*', '?', '<', '>'
+        };
+
+        public static bool IsValidLocalUsername(string username, out string validationError) {
+            validationError = string.Empty;
+            if (string.IsNullOrWhiteSpace(username)) {
+                validationError = "Username cannot be empty.";
+                return false;
+            }
+            string trimmed = username.Trim();
+            if (trimmed.Length > 20) {
+                validationError = "Windows local usernames cannot exceed 20 characters.";
+                return false;
+            }
+            foreach (char c in trimmed) {
+                if (c < 0x20 || c == 0x7F) {
+                    validationError = "Username contains invalid control characters.";
+                    return false;
+                }
+                if (Array.IndexOf(ForbiddenUsernameChars, c) >= 0) {
+                    validationError = string.Format("Username cannot contain '{0}'.", c);
+                    return false;
+                }
+            }
+            if (trimmed.Trim('.', ' ').Length == 0) {
+                validationError = "Username cannot consist solely of periods and spaces.";
+                return false;
+            }
+            return true;
+        }
+
+        private static bool IsValidPasswordInput(string password, out string validationError) {
+            validationError = string.Empty;
+            if (password == null) return true;
+            foreach (char c in password) {
+                if (c == '\0' || c == '\r' || c == '\n') {
+                    validationError = "Password cannot contain null or line-break characters.";
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private static string ResolveAdministratorsGroupName() {
+            try {
+                var sid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+                string ntName = sid.Translate(typeof(NTAccount)).Value;
+                int slash = ntName.LastIndexOf('\\');
+                return slash >= 0 && slash + 1 < ntName.Length ? ntName.Substring(slash + 1) : ntName;
+            } catch {
+                return "Administrators";
+            }
+        }
+
+        private static string FormatNetApiError(int code) {
+            switch (code) {
+                case 5: return "Access is denied. Run Hat's Multitool as Administrator.";
+                case 2202: return "The specified user name or group name is invalid.";
+                case 2221: return "The user account could not be found.";
+                case 2224: return "The user account already exists.";
+                case 2245: return "The password does not meet system length, complexity, or history requirements.";
+                default:
+                    try {
+                        string msg = new Win32Exception(code).Message;
+                        if (!string.IsNullOrWhiteSpace(msg)) return msg;
+                    } catch { }
+                    return string.Format("Windows account operation failed (error {0}).", code);
+            }
+        }
+
+        private static class NetApi32 {
+            public const int NERR_Success = 0;
+            public const int ERROR_MEMBER_NOT_IN_ALIAS = 1377;
+            public const int ERROR_MEMBER_IN_ALIAS = 1378;
+            public const uint USER_PRIV_USER = 1;
+            public const uint UF_SCRIPT = 0x0001;
+            public const uint UF_NORMAL_ACCOUNT = 0x0200;
+            public const uint UF_DONT_EXPIRE_PASSWD = 0x10000;
+            public const uint LG_INCLUDE_INDIRECT = 0x0001;
+            public const uint MAX_PREFERRED_LENGTH = 0xFFFFFFFF;
+
+            [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+            public struct USER_INFO_1 {
+                public string usri1_name;
+                public string usri1_password;
+                public uint usri1_password_age;
+                public uint usri1_priv;
+                public string usri1_home_dir;
+                public string usri1_comment;
+                public uint usri1_flags;
+                public string usri1_script_path;
+            }
+
+            [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+            public struct USER_INFO_1003 {
+                public string usri1003_password;
+            }
+
+            [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+            public struct USER_INFO_1008 {
+                public uint usri1008_flags;
+            }
+
+            [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+            public struct LOCALGROUP_USERS_INFO_0 {
+                public string lgrui0_name;
+            }
+
+            [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+            public struct LOCALGROUP_MEMBERS_INFO_3 {
+                public string lgrmi3_domainandname;
+            }
+
+            [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
+            public static extern int NetUserAdd(string servername, uint level, ref USER_INFO_1 buf, out uint parm_err);
+
+            [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
+            public static extern int NetUserGetInfo(string servername, string username, uint level, out IntPtr bufptr);
+
+            [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
+            public static extern int NetUserSetInfo(string servername, string username, uint level, ref USER_INFO_1003 buf, out uint parm_err);
+
+            [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
+            public static extern int NetUserSetInfo(string servername, string username, uint level, ref USER_INFO_1008 buf, out uint parm_err);
+
+            [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
+            public static extern int NetUserGetLocalGroups(string servername, string username, uint level, uint flags, out IntPtr bufptr, uint prefmaxlen, out uint entriesread, out uint totalentries);
+
+            [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
+            public static extern int NetLocalGroupAddMembers(string servername, string groupname, uint level, ref LOCALGROUP_MEMBERS_INFO_3 buf, uint totalentries);
+
+            [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
+            public static extern int NetLocalGroupDelMembers(string servername, string groupname, uint level, ref LOCALGROUP_MEMBERS_INFO_3 buf, uint totalentries);
+
+            [DllImport("netapi32.dll")]
+            public static extern int NetApiBufferFree(IntPtr Buffer);
+        }
+
         public static void QuerySingleUserAccountStatus(string username, out bool exists, out bool isAdmin) {
             exists = false;
             isAdmin = false;
-            if (string.IsNullOrWhiteSpace(username)) return;
+            string err;
+            if (!IsValidLocalUsername(username, out err)) return;
+            string cleanUser = username.Trim();
 
+            IntPtr userBuf = IntPtr.Zero;
             try {
-                var psi = new ProcessStartInfo {
-                    FileName = "net.exe",
-                    Arguments = string.Format("user \"{0}\"", username.Trim()),
-                    CreateNoWindow = true,
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true
-                };
-                using (var proc = Process.Start(psi)) {
-                    string output = proc.StandardOutput.ReadToEnd();
-                    proc.WaitForExit(3000);
-                    if (proc.ExitCode == 0 && !string.IsNullOrEmpty(output)) {
-                        exists = true;
-                        if (Regex.IsMatch(output, @"\*\s*Administrators\b", RegexOptions.IgnoreCase)) {
+                int rc = NetApi32.NetUserGetInfo(null, cleanUser, 1, out userBuf);
+                if (rc != NetApi32.NERR_Success || userBuf == IntPtr.Zero) return;
+                exists = true;
+            } catch {
+                return;
+            } finally {
+                if (userBuf != IntPtr.Zero) NetApi32.NetApiBufferFree(userBuf);
+            }
+
+            IntPtr grpBuf = IntPtr.Zero;
+            try {
+                uint read, total;
+                int rcGrp = NetApi32.NetUserGetLocalGroups(null, cleanUser, 0, NetApi32.LG_INCLUDE_INDIRECT, out grpBuf, NetApi32.MAX_PREFERRED_LENGTH, out read, out total);
+                if (rcGrp == NetApi32.NERR_Success && grpBuf != IntPtr.Zero && read > 0) {
+                    string adminGroup = ResolveAdministratorsGroupName();
+                    int elemSize = Marshal.SizeOf(typeof(NetApi32.LOCALGROUP_USERS_INFO_0));
+                    for (uint i = 0; i < read; i++) {
+                        IntPtr elemPtr = IntPtr.Add(grpBuf, (int)(i * (uint)elemSize));
+                        var grp = (NetApi32.LOCALGROUP_USERS_INFO_0)Marshal.PtrToStructure(elemPtr, typeof(NetApi32.LOCALGROUP_USERS_INFO_0));
+                        if (!string.IsNullOrEmpty(grp.lgrui0_name) &&
+                            (string.Equals(grp.lgrui0_name, adminGroup, StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(grp.lgrui0_name, "Administrators", StringComparison.OrdinalIgnoreCase))) {
                             isAdmin = true;
+                            break;
                         }
                     }
                 }
-            } catch { }
-        }
-
-        private static string ExtractProcessError(Process proc) {
-            try {
-                string err = proc.StandardError.ReadToEnd();
-                if (string.IsNullOrWhiteSpace(err)) err = proc.StandardOutput.ReadToEnd();
-                if (!string.IsNullOrWhiteSpace(err)) {
-                    var lines = err.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-                    foreach (var l in lines) {
-                        string trimmed = l.Trim();
-                        if (trimmed.StartsWith("The syntax of", StringComparison.OrdinalIgnoreCase)) continue;
-                        if (trimmed.StartsWith("More help is", StringComparison.OrdinalIgnoreCase)) continue;
-                        if (trimmed.StartsWith("NET HELPMSG", StringComparison.OrdinalIgnoreCase)) continue;
-                        if (trimmed.Length > 0) return trimmed;
-                    }
-                }
-            } catch { }
-            return "Windows rejected the operation. Ensure the password satisfies system security policies.";
+            } catch {
+            } finally {
+                if (grpBuf != IntPtr.Zero) NetApi32.NetApiBufferFree(grpBuf);
+            }
         }
 
         public static bool CreateUser(string username, string password, bool isAutoLogin, bool isAdmin, bool isDontExpire, out string errorMessage) {
             errorMessage = "";
+            if (!IsValidLocalUsername(username, out errorMessage)) return false;
+            if (!IsValidPasswordInput(password, out errorMessage)) return false;
+
+            string cleanUser = username.Trim();
+            string cleanPass = password ?? string.Empty;
             try {
-                var psi = new ProcessStartInfo {
-                    FileName = "net.exe",
-                    Arguments = string.Format("user \"{0}\" \"{1}\" /add /y", username, password),
-                    CreateNoWindow = true,
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true
+                uint flags = NetApi32.UF_SCRIPT | NetApi32.UF_NORMAL_ACCOUNT;
+                if (isDontExpire) flags |= NetApi32.UF_DONT_EXPIRE_PASSWD;
+
+                var userInfo = new NetApi32.USER_INFO_1 {
+                    usri1_name = cleanUser,
+                    usri1_password = cleanPass,
+                    usri1_priv = NetApi32.USER_PRIV_USER,
+                    usri1_flags = flags
                 };
-                using (var proc = Process.Start(psi)) {
-                    proc.WaitForExit();
-                    if (proc.ExitCode != 0) {
-                        errorMessage = ExtractProcessError(proc);
-                        return false;
-                    }
+
+                uint parmErr;
+                int rc = NetApi32.NetUserAdd(null, 1, ref userInfo, out parmErr);
+                if (rc != NetApi32.NERR_Success) {
+                    errorMessage = FormatNetApiError(rc);
+                    return false;
                 }
 
                 if (isAdmin) {
-                    var psiAdmin = new ProcessStartInfo {
-                        FileName = "net.exe",
-                        Arguments = string.Format("localgroup Administrators \"{0}\" /add", username),
-                        CreateNoWindow = true,
-                        UseShellExecute = false
-                    };
-                    using (var procAdmin = Process.Start(psiAdmin)) {
-                        procAdmin.WaitForExit();
-                    }
-                }
-
-                if (isDontExpire) {
-                    var psiExpire = new ProcessStartInfo {
-                        FileName = "net.exe",
-                        Arguments = string.Format("user \"{0}\" /expires:never", username),
-                        CreateNoWindow = true,
-                        UseShellExecute = false
-                    };
-                    using (var procExp = Process.Start(psiExpire)) {
-                        procExp.WaitForExit();
+                    var member = new NetApi32.LOCALGROUP_MEMBERS_INFO_3 { lgrmi3_domainandname = cleanUser };
+                    int rcGrp = NetApi32.NetLocalGroupAddMembers(null, ResolveAdministratorsGroupName(), 3, ref member, 1);
+                    if (rcGrp != NetApi32.NERR_Success && rcGrp != NetApi32.ERROR_MEMBER_IN_ALIAS) {
+                        Logger.Log("User created, but adding to Administrators group returned: " + FormatNetApiError(rcGrp), "Warning");
                     }
                 }
 
                 if (isAutoLogin) {
-                    SetAutoLogon(username, password);
+                    SetAutoLogon(cleanUser, cleanPass);
                 }
 
-                Logger.Log("Successfully created user: " + username, "Success");
+                Logger.Log("Successfully created user: " + cleanUser, "Success");
                 return true;
             } catch (Exception ex) {
                 errorMessage = ex.Message;
@@ -632,76 +850,60 @@ namespace HMT.Engines {
 
         public static bool ModifyUser(string username, string password, bool updatePassword, bool isAutoLogin, bool addToAdmin, bool removeFromAdmin, bool isDontExpire, out string errorMessage) {
             errorMessage = "";
+            if (!IsValidLocalUsername(username, out errorMessage)) return false;
+            if ((updatePassword || isAutoLogin) && !IsValidPasswordInput(password, out errorMessage)) return false;
+
+            string cleanUser = username.Trim();
+            string cleanPass = password ?? string.Empty;
             try {
                 if (updatePassword) {
-                    var psi = new ProcessStartInfo {
-                        FileName = "net.exe",
-                        Arguments = string.Format("user \"{0}\" \"{1}\"", username, password),
-                        CreateNoWindow = true,
-                        UseShellExecute = false,
-                        RedirectStandardOutput = true,
-                        RedirectStandardError = true
-                    };
-                    using (var proc = Process.Start(psi)) {
-                        proc.WaitForExit();
-                        if (proc.ExitCode != 0) {
-                            errorMessage = ExtractProcessError(proc);
-                            return false;
-                        }
+                    var passInfo = new NetApi32.USER_INFO_1003 { usri1003_password = cleanPass };
+                    uint parmErr;
+                    int rc = NetApi32.NetUserSetInfo(null, cleanUser, 1003, ref passInfo, out parmErr);
+                    if (rc != NetApi32.NERR_Success) {
+                        errorMessage = FormatNetApiError(rc);
+                        return false;
                     }
                 }
 
                 if (addToAdmin) {
-                    var psiAdmin = new ProcessStartInfo {
-                        FileName = "net.exe",
-                        Arguments = string.Format("localgroup Administrators \"{0}\" /add", username),
-                        CreateNoWindow = true,
-                        UseShellExecute = false,
-                        RedirectStandardOutput = true,
-                        RedirectStandardError = true
-                    };
-                    using (var procAdmin = Process.Start(psiAdmin)) {
-                        procAdmin.WaitForExit();
-                        if (procAdmin.ExitCode != 0 && !updatePassword) {
-                            errorMessage = ExtractProcessError(procAdmin);
-                            return false;
-                        }
+                    var member = new NetApi32.LOCALGROUP_MEMBERS_INFO_3 { lgrmi3_domainandname = cleanUser };
+                    int rcGrp = NetApi32.NetLocalGroupAddMembers(null, ResolveAdministratorsGroupName(), 3, ref member, 1);
+                    if (rcGrp != NetApi32.NERR_Success && rcGrp != NetApi32.ERROR_MEMBER_IN_ALIAS && !updatePassword) {
+                        errorMessage = FormatNetApiError(rcGrp);
+                        return false;
                     }
                 } else if (removeFromAdmin) {
-                    var psiRemoveAdmin = new ProcessStartInfo {
-                        FileName = "net.exe",
-                        Arguments = string.Format("localgroup Administrators \"{0}\" /delete", username),
-                        CreateNoWindow = true,
-                        UseShellExecute = false,
-                        RedirectStandardOutput = true,
-                        RedirectStandardError = true
-                    };
-                    using (var procRemoveAdmin = Process.Start(psiRemoveAdmin)) {
-                        procRemoveAdmin.WaitForExit();
-                        if (procRemoveAdmin.ExitCode != 0 && !updatePassword) {
-                            errorMessage = ExtractProcessError(procRemoveAdmin);
-                            return false;
-                        }
+                    var member = new NetApi32.LOCALGROUP_MEMBERS_INFO_3 { lgrmi3_domainandname = cleanUser };
+                    int rcGrp = NetApi32.NetLocalGroupDelMembers(null, ResolveAdministratorsGroupName(), 3, ref member, 1);
+                    if (rcGrp != NetApi32.NERR_Success && rcGrp != NetApi32.ERROR_MEMBER_NOT_IN_ALIAS && !updatePassword) {
+                        errorMessage = FormatNetApiError(rcGrp);
+                        return false;
                     }
                 }
 
                 if (isDontExpire) {
-                    var psiExpire = new ProcessStartInfo {
-                        FileName = "net.exe",
-                        Arguments = string.Format("user \"{0}\" /expires:never", username),
-                        CreateNoWindow = true,
-                        UseShellExecute = false
-                    };
-                    using (var procExp = Process.Start(psiExpire)) {
-                        procExp.WaitForExit();
+                    IntPtr userBuf = IntPtr.Zero;
+                    try {
+                        int rcGet = NetApi32.NetUserGetInfo(null, cleanUser, 1, out userBuf);
+                        if (rcGet == NetApi32.NERR_Success && userBuf != IntPtr.Zero) {
+                            var info1 = (NetApi32.USER_INFO_1)Marshal.PtrToStructure(userBuf, typeof(NetApi32.USER_INFO_1));
+                            var flagInfo = new NetApi32.USER_INFO_1008 {
+                                usri1008_flags = info1.usri1_flags | NetApi32.UF_DONT_EXPIRE_PASSWD
+                            };
+                            uint parmErr;
+                            NetApi32.NetUserSetInfo(null, cleanUser, 1008, ref flagInfo, out parmErr);
+                        }
+                    } finally {
+                        if (userBuf != IntPtr.Zero) NetApi32.NetApiBufferFree(userBuf);
                     }
                 }
 
                 if (isAutoLogin) {
-                    SetAutoLogon(username, password);
+                    SetAutoLogon(cleanUser, cleanPass);
                 }
 
-                Logger.Log("Successfully modified user: " + username, "Success");
+                Logger.Log("Successfully modified user: " + cleanUser, "Success");
                 return true;
             } catch (Exception ex) {
                 errorMessage = ex.Message;
@@ -724,8 +926,8 @@ namespace HMT.Engines {
                 using (var key = Registry.LocalMachine.CreateSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon")) {
                     if (key != null) {
                         key.SetValue("AutoAdminLogon", "1", RegistryValueKind.String);
-                        key.SetValue("DefaultUserName", username, RegistryValueKind.String);
-                        key.SetValue("DefaultPassword", password, RegistryValueKind.String);
+                        key.SetValue("DefaultUserName", (username ?? "").Trim(), RegistryValueKind.String);
+                        key.SetValue("DefaultPassword", password ?? "", RegistryValueKind.String);
                     }
                 }
             } catch { }
@@ -837,9 +1039,26 @@ namespace HMT.Engines {
             return JoinDomain(domainName, out err);
         }
 
+        private static readonly Regex ValidDomainRegex = new Regex(
+            @"^[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*$",
+            RegexOptions.CultureInvariant);
+
+        public static bool IsValidDomainName(string domainName) {
+            if (string.IsNullOrWhiteSpace(domainName)) return false;
+            string trimmed = domainName.Trim();
+            return trimmed.Length <= 253 && ValidDomainRegex.IsMatch(trimmed);
+        }
+
         public static bool JoinDomain(string domainName, out string errorMessage) {
             errorMessage = string.Empty;
+            string cleanDomain = (domainName ?? string.Empty).Trim();
+            if (!IsValidDomainName(cleanDomain)) {
+                errorMessage = "Invalid domain name format.";
+                Logger.Log("Rejected invalid domain name input: " + cleanDomain, "Warning");
+                return false;
+            }
             try {
+                string escapedDomain = cleanDomain.Replace("'", "''");
                 string psCommand = string.Format(
                     "$ErrorActionPreference = 'Stop'; " +
                     "try {{ " +
@@ -853,11 +1072,12 @@ namespace HMT.Engines {
                     "    Write-Host 'Press any key to continue...'; " +
                     "    [Console]::ReadKey() | Out-Null; " +
                     "    exit 1; " +
-                    "}}", domainName);
+                    "}}", escapedDomain);
 
+                string encodedCommand = Convert.ToBase64String(Encoding.Unicode.GetBytes(psCommand));
                 var psi = new ProcessStartInfo {
                     FileName = "powershell.exe",
-                    Arguments = "-NoProfile -Command \"" + psCommand + "\"",
+                    Arguments = "-NoProfile -EncodedCommand " + encodedCommand,
                     UseShellExecute = true
                 };
                 using (var proc = Process.Start(psi)) {
@@ -865,10 +1085,10 @@ namespace HMT.Engines {
                         proc.WaitForExit();
                         bool success = (proc.ExitCode == 0);
                         if (success) {
-                            Logger.Log("Joined domain successfully: " + domainName, "Success");
+                            Logger.Log("Joined domain successfully: " + cleanDomain, "Success");
                         } else {
                             errorMessage = "Domain join was cancelled or failed.";
-                            Logger.Log("Domain join failed or cancelled for: " + domainName, "Warning");
+                            Logger.Log("Domain join failed or cancelled for: " + cleanDomain, "Warning");
                         }
                         return success;
                     }
@@ -892,10 +1112,14 @@ namespace HMT.Engines {
 
         public static void UpgradeToProEdition(string productKey = "VK7JG-NPHTM-C97JM-9MPGT-3V66T") {
             try {
-                if (string.IsNullOrWhiteSpace(productKey)) productKey = "VK7JG-NPHTM-C97JM-9MPGT-3V66T";
+                string cleanKey = string.IsNullOrWhiteSpace(productKey) ? "VK7JG-NPHTM-C97JM-9MPGT-3V66T" : productKey.Trim().ToUpperInvariant();
+                if (!Regex.IsMatch(cleanKey, @"^[A-Z0-9]{5}(-[A-Z0-9]{5}){4}$")) {
+                    Logger.Log("Rejected invalid Windows product key format.", "Warning");
+                    return;
+                }
                 var psiDism = new ProcessStartInfo {
                     FileName = "dism.exe",
-                    Arguments = string.Format("/Online /Set-Edition:Professional /ProductKey:{0} /NoRestart /AcceptEula", productKey),
+                    Arguments = string.Format("/Online /Set-Edition:Professional /ProductKey:{0} /NoRestart /AcceptEula", cleanKey),
                     CreateNoWindow = true,
                     UseShellExecute = false
                 };
@@ -904,7 +1128,7 @@ namespace HMT.Engines {
                     if (proc.ExitCode != 0) {
                         var psiPk = new ProcessStartInfo {
                             FileName = "changepk.exe",
-                            Arguments = "/ProductKey " + productKey,
+                            Arguments = "/ProductKey " + cleanKey,
                             UseShellExecute = true
                         };
                         Process.Start(psiPk);
@@ -1240,6 +1464,7 @@ namespace HMT.Engines {
         public string InstallerUrl { get; set; }
         public string SilentArgs { get; set; }
         public string InstallerType { get; set; }
+        public string InstallerSha256 { get; set; }
     }
 
     public class ProgramProgressInfo {
@@ -1541,6 +1766,9 @@ namespace HMT.Engines {
                             var mType = Regex.Match(line, @"^Installer Type:\s*(.+)$", RegexOptions.IgnoreCase);
                             if (mType.Success) info.InstallerType = mType.Groups[1].Value.Trim();
 
+                            var mSha = Regex.Match(line, @"^Installer SHA256:\s*([A-Fa-f0-9]{64})$", RegexOptions.IgnoreCase);
+                            if (mSha.Success) info.InstallerSha256 = mSha.Groups[1].Value.Trim().ToLowerInvariant();
+
                             var mSilent = Regex.Match(line, @"^Silent:\s*(.+)$", RegexOptions.IgnoreCase);
                             if (mSilent.Success && string.IsNullOrEmpty(info.SilentArgs)) info.SilentArgs = mSilent.Groups[1].Value.Trim();
 
@@ -1588,7 +1816,7 @@ namespace HMT.Engines {
                     if (info.InstallerUrl.EndsWith(".msi", StringComparison.OrdinalIgnoreCase) || (info.InstallerType != null && info.InstallerType.IndexOf("msi", StringComparison.OrdinalIgnoreCase) >= 0)) {
                         ext = ".msi";
                     }
-                    string tempFile = Path.Combine(Path.GetTempPath(), "hmt_installer_" + Guid.NewGuid().ToString("N").Substring(0, 8) + ext);
+                    string tempFile = Path.Combine(HmtSecurityPaths.GetAdminStagingDir("Installers"), "hmt_installer_" + Guid.NewGuid().ToString("N").Substring(0, 8) + ext);
 
                     bool downloaded = false;
                     for (int attempt = 1; attempt <= 3; attempt++) {
@@ -1666,6 +1894,30 @@ namespace HMT.Engines {
 
                     if (downloaded && File.Exists(tempFile)) {
                         ct.ThrowIfCancellationRequested();
+
+                        if (!string.IsNullOrEmpty(info.InstallerSha256)) {
+                            progress?.Report(new ProgramProgressInfo {
+                                StatusText = phase,
+                                DetailText = "Verifying installer SHA-256 checksum...",
+                                ProgressPercentage = 75
+                            });
+                            string actualHash = string.Empty;
+                            using (var sha = SHA256.Create())
+                            using (var fs = File.OpenRead(tempFile)) {
+                                byte[] digest = sha.ComputeHash(fs);
+                                actualHash = BitConverter.ToString(digest).Replace("-", "").ToLowerInvariant();
+                            }
+                            if (!string.Equals(actualHash, info.InstallerSha256, StringComparison.OrdinalIgnoreCase)) {
+                                try { File.Delete(tempFile); } catch { }
+                                Logger.Log(string.Format("SHA-256 mismatch for {0}: expected {1}, got {2}", item.Name, info.InstallerSha256, actualHash), "Error");
+                                progress?.Report(new ProgramProgressInfo {
+                                    StatusText = "Failed: " + item.Name,
+                                    DetailText = "Installer checksum verification failed.",
+                                    ProgressPercentage = 100
+                                });
+                                return false;
+                            }
+                        }
 
                         // 3. Direct Execution
                         progress?.Report(new ProgramProgressInfo {
@@ -2106,8 +2358,9 @@ namespace HMT.Engines {
         public string Arguments { get; set; }
         public string DownloadUrl { get; set; }
         public string ExeInsideArchive { get; set; }
+        public string Sha256 { get; set; }
 
-        public ExternalToolItem(string name, string desc, string category, string actionType, string target = "", string args = "", string downloadUrl = "", string exeInsideArchive = "") {
+        public ExternalToolItem(string name, string desc, string category, string actionType, string target = "", string args = "", string downloadUrl = "", string exeInsideArchive = "", string sha256 = "") {
             Name = name;
             Description = desc;
             Category = category;
@@ -2116,6 +2369,7 @@ namespace HMT.Engines {
             Arguments = args;
             DownloadUrl = downloadUrl;
             ExeInsideArchive = exeInsideArchive;
+            Sha256 = sha256 ?? "";
         }
     }
 
@@ -2124,6 +2378,7 @@ namespace HMT.Engines {
         public string Version { get; set; }
         public string DownloadUrl { get; set; }
         public string ExeInsideArchive { get; set; }
+        public string Sha256 { get; set; }
     }
 
     public static class ToolVersionResolver {
@@ -2215,6 +2470,7 @@ namespace HMT.Engines {
                             ToolName = t.Name,
                             DownloadUrl = t.DownloadUrl,
                             ExeInsideArchive = t.ExeInsideArchive,
+                            Sha256 = t.Sha256 ?? "",
                             Version = ""
                         };
                     }
@@ -2241,22 +2497,24 @@ namespace HMT.Engines {
                     var mCat = Regex.Match(block, @"""category""\s*:\s*""([^""]+)""");
                     var mUrl = Regex.Match(block, @"""url""\s*:\s*""([^""]+)""");
                     var mExe = Regex.Match(block, @"""exe""\s*:\s*""([^""]*)""");
+                    var mSha = Regex.Match(block, @"""sha256""\s*:\s*""([A-Fa-f0-9]{64})""");
 
                     string desc = mDesc.Success ? mDesc.Groups[1].Value : "";
                     string cat = mCat.Success ? mCat.Groups[1].Value : "Viewers & Utilities";
                     string url = mUrl.Success ? mUrl.Groups[1].Value : "";
                     string exe = mExe.Success ? mExe.Groups[1].Value : "";
+                    string sha = mSha.Success ? mSha.Groups[1].Value.ToLowerInvariant() : "";
 
-                    result.Add(new ExternalToolItem(name, desc, cat, "Download", "", "", url, exe));
+                    result.Add(new ExternalToolItem(name, desc, cat, "Download", "", "", url, exe, sha));
                 }
             } catch { }
 
             return result;
         }
 
-        public static async Task<ResolvedToolInfo> ResolveToolAsync(string toolName, string currentUrl, string currentExe) {
+        public static async Task<ResolvedToolInfo> ResolveToolAsync(string toolName, string currentUrl, string currentExe, string currentSha256 = "") {
             if (string.IsNullOrEmpty(toolName)) {
-                return new ResolvedToolInfo { ToolName = toolName, DownloadUrl = currentUrl, ExeInsideArchive = currentExe };
+                return new ResolvedToolInfo { ToolName = toolName, DownloadUrl = currentUrl, ExeInsideArchive = currentExe, Sha256 = currentSha256 ?? "" };
             }
 
             // 1. Check in-memory cache
@@ -2281,7 +2539,8 @@ namespace HMT.Engines {
             var fallback = new ResolvedToolInfo {
                 ToolName = toolName,
                 DownloadUrl = currentUrl,
-                ExeInsideArchive = currentExe
+                ExeInsideArchive = currentExe,
+                Sha256 = currentSha256 ?? ""
             };
             lock (_lock) { _cache[toolName] = fallback; }
             return fallback;
@@ -2290,11 +2549,7 @@ namespace HMT.Engines {
 
     public static class ExternalToolsEngine {
         public static string GetExtProgramDir() {
-            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HMT", "ExtPrograms");
-            if (!Directory.Exists(dir)) {
-                Directory.CreateDirectory(dir);
-            }
-            return dir;
+            return HmtSecurityPaths.GetAdminStagingDir("ExtPrograms");
         }
 
         public static List<ExternalToolItem> GetSystemRepairTools() {
@@ -2312,7 +2567,7 @@ namespace HMT.Engines {
         public static List<ExternalToolItem> GetDiskTools() {
             return new List<ExternalToolItem> {
                 new ExternalToolItem("Windows Disk Cleanup", "Launches the native Windows Disk Cleanup utility.", "Disk & Storage", "Gui", "cleanmgr.exe", ""),
-                new ExternalToolItem("SMART Info & Benchmarking", "Hardware health summary, wearout gauge, temperature, and built-in direct sequential & 4K random speed benchmark.", "Disk & Storage", "InternalDialog", "storage_health"),
+                new ExternalToolItem("SMART Info & Benchmarking", "WMI/NVMe drive health summary, wearout, total writes, temperature (where supported), and built-in sequential & 4K random speed benchmark.", "Disk & Storage", "InternalDialog", "storage_health"),
                 new ExternalToolItem("BitLocker Management", "Inspect status, enable/disable encryption, manage recovery keys, and unlock locked drives.", "Disk & Storage", "InternalDialog", "bitlocker_manager")
             };
         }
@@ -2356,6 +2611,417 @@ namespace HMT.Engines {
                 Logger.Log("Failed to query OEM Product Key via WMI: " + ex.Message, "Warning");
             }
             return "No OEM Product Key found in BIOS / ACPI MSDM table.";
+        }
+    }
+
+    // --- Storage SMART & WMI Health Telemetry Engine ---
+    public class StorageDriveHealthInfo {
+        public int DiskIndex { get; set; }
+        public string Model { get; set; }
+        public string BusType { get; set; }
+        public string MediaType { get; set; }
+        public ulong? SizeBytes { get; set; }
+        public int? HealthRemainingPercent { get; set; }
+        public int? WearUsedPercent { get; set; }
+        public double? TotalBytesWritten { get; set; }
+        public int? TemperatureCelsius { get; set; }
+        public string HealthStatus { get; set; }
+        public int HealthSeverity { get; set; } // 0=Unavailable, 1=Healthy/OK, 2=Warning/Degraded, 3=Unhealthy/Critical
+
+        public StorageDriveHealthInfo() {
+            Model = "Unknown Drive";
+            BusType = "Unknown";
+            MediaType = "Unknown";
+            HealthStatus = "Unavailable";
+            HealthSeverity = 0;
+        }
+
+        public string DisplayName {
+            get {
+                return string.Format("Drive {0}: {1} ({2})", DiskIndex, Model, BusType);
+            }
+        }
+
+        public string CapacityText {
+            get {
+                if (!SizeBytes.HasValue || SizeBytes.Value == 0) return "Unavailable";
+                double gb = SizeBytes.Value / 1073741824.0;
+                return gb >= 1000.0
+                    ? string.Format("{0:F1} TB", gb / 1024.0)
+                    : string.Format("{0:F0} GB", gb);
+            }
+        }
+
+        public string WearoutText {
+            get {
+                return HealthRemainingPercent.HasValue
+                    ? string.Format("{0}%", HealthRemainingPercent.Value)
+                    : "Unavailable";
+            }
+        }
+
+        public string CardWearoutText {
+            get {
+                return HealthRemainingPercent.HasValue
+                    ? string.Format("{0}% Remaining", HealthRemainingPercent.Value)
+                    : "Unavailable";
+            }
+        }
+
+        public string TotalWritesText {
+            get {
+                if (!TotalBytesWritten.HasValue || TotalBytesWritten.Value < 0) return "Unavailable";
+                double b = TotalBytesWritten.Value;
+                if (b >= 1099511627776.0) return string.Format("{0:F1} TB", b / 1099511627776.0);
+                if (b >= 1073741824.0) return string.Format("{0:F1} GB", b / 1073741824.0);
+                return string.Format("{0:F0} MB", b / 1048576.0);
+            }
+        }
+
+        public string TemperatureText {
+            get {
+                return TemperatureCelsius.HasValue
+                    ? string.Format("{0} °C", TemperatureCelsius.Value)
+                    : "Unavailable";
+            }
+        }
+    }
+
+    public static class StorageHealthEngine {
+        private static string MapMsftBusType(ushort busType) {
+            switch (busType) {
+                case 1: return "SCSI";
+                case 2: return "ATAPI";
+                case 3: return "ATA";
+                case 4: return "1394";
+                case 5: return "SSA";
+                case 6: return "Fibre Channel";
+                case 7: return "USB";
+                case 8: return "RAID";
+                case 9: return "iSCSI";
+                case 10: return "SAS";
+                case 11: return "SATA";
+                case 12: return "SD";
+                case 13: return "MMC";
+                case 14: return "Virtual";
+                case 15: return "File-Backed Virtual";
+                case 16: return "Storage Spaces";
+                case 17: return "NVMe";
+                case 18: return "SCM";
+                default: return null;
+            }
+        }
+
+        private static StorageDriveHealthInfo MatchByPnpId(string instanceName, Dictionary<int, string> pnpByDisk, Dictionary<int, StorageDriveHealthInfo> disksByIndex) {
+            if (string.IsNullOrWhiteSpace(instanceName)) return null;
+            string stripped = Regex.Replace(instanceName.Trim(), @"_\d+$", "");
+            foreach (var kv in pnpByDisk) {
+                if (string.IsNullOrWhiteSpace(kv.Value)) continue;
+                string pnp = kv.Value.Trim();
+                if (instanceName.StartsWith(pnp, StringComparison.OrdinalIgnoreCase) ||
+                    pnp.StartsWith(stripped, StringComparison.OrdinalIgnoreCase)) {
+                    StorageDriveHealthInfo info;
+                    if (disksByIndex.TryGetValue(kv.Key, out info)) {
+                        return info;
+                    }
+                }
+            }
+            return null;
+        }
+
+        public static List<StorageDriveHealthInfo> QueryPhysicalDrives() {
+            var disksByIndex = new Dictionary<int, StorageDriveHealthInfo>();
+            var pnpByDisk = new Dictionary<int, string>();
+
+            // 1. Baseline drive inventory via ROOT\CIMV2 Win32_DiskDrive (Win 7 / 8.1 / 10 / 11)
+            try {
+                using (var searcher = new ManagementObjectSearcher(@"root\cimv2", "SELECT Index, DeviceID, Model, InterfaceType, MediaType, Size, Status, PNPDeviceID FROM Win32_DiskDrive"))
+                using (var results = searcher.Get()) {
+                    foreach (ManagementObject obj in results) {
+                        using (obj) {
+                            object idxObj = obj["Index"];
+                            if (idxObj == null) continue;
+                            int idx;
+                            if (!int.TryParse(idxObj.ToString(), out idx) || idx < 0) continue;
+
+                            var info = new StorageDriveHealthInfo { DiskIndex = idx };
+                            string model = (obj["Model"] as string ?? "").Trim();
+                            if (!string.IsNullOrEmpty(model)) info.Model = model;
+
+                            string iface = (obj["InterfaceType"] as string ?? "").Trim();
+                            string pnp = (obj["PNPDeviceID"] as string ?? "").Trim();
+                            string winMedia = (obj["MediaType"] as string ?? "").Trim();
+                            pnpByDisk[idx] = pnp;
+
+                            if (pnp.IndexOf("NVME", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                info.Model.IndexOf("NVMe", StringComparison.OrdinalIgnoreCase) >= 0) {
+                                info.BusType = "NVMe";
+                                info.MediaType = "SSD";
+                            } else if (string.Equals(iface, "USB", StringComparison.OrdinalIgnoreCase) ||
+                                       pnp.IndexOf("USBSTOR", StringComparison.OrdinalIgnoreCase) >= 0) {
+                                info.BusType = "USB";
+                            } else if (!string.IsNullOrEmpty(iface)) {
+                                info.BusType = iface;
+                            }
+
+                            if (info.MediaType == "Unknown" &&
+                                (winMedia.IndexOf("External", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                 winMedia.IndexOf("Removable", StringComparison.OrdinalIgnoreCase) >= 0)) {
+                                info.MediaType = "Removable";
+                            }
+
+                            object sizeObj = obj["Size"];
+                            ulong sizeBytes;
+                            if (sizeObj != null && ulong.TryParse(sizeObj.ToString(), out sizeBytes) && sizeBytes > 0) {
+                                info.SizeBytes = sizeBytes;
+                            }
+
+                            string status = (obj["Status"] as string ?? "").Trim();
+                            if (string.Equals(status, "OK", StringComparison.OrdinalIgnoreCase)) {
+                                info.HealthStatus = "OK";
+                                info.HealthSeverity = 1;
+                            } else if (string.Equals(status, "Pred Fail", StringComparison.OrdinalIgnoreCase)) {
+                                info.HealthStatus = "Predictive Failure";
+                                info.HealthSeverity = 3;
+                            } else if (string.Equals(status, "Degraded", StringComparison.OrdinalIgnoreCase)) {
+                                info.HealthStatus = "Degraded";
+                                info.HealthSeverity = 2;
+                            } else if (string.Equals(status, "Error", StringComparison.OrdinalIgnoreCase) ||
+                                       string.Equals(status, "NonRecover", StringComparison.OrdinalIgnoreCase)) {
+                                info.HealthStatus = "Unhealthy";
+                                info.HealthSeverity = 3;
+                            }
+
+                            disksByIndex[idx] = info;
+                        }
+                    }
+                }
+            } catch (Exception ex) {
+                Logger.Log("Win32_DiskDrive query failed: " + ex.Message, "Warning");
+            }
+
+            // 2. Modern Windows Storage API via ROOT\Microsoft\Windows\Storage MSFT_PhysicalDisk (Win 8.1 / 10 / 11)
+            try {
+                using (var searcher = new ManagementObjectSearcher(@"root\Microsoft\Windows\Storage", "SELECT DeviceId, FriendlyName, Model, BusType, MediaType, SpindleSpeed, Size, HealthStatus, OperationalStatus FROM MSFT_PhysicalDisk"))
+                using (var results = searcher.Get()) {
+                    foreach (ManagementObject obj in results) {
+                        using (obj) {
+                            string devId = (obj["DeviceId"] as string ?? "").Trim();
+                            int idx;
+                            if (!int.TryParse(devId, out idx) || idx < 0) continue;
+
+                            StorageDriveHealthInfo info;
+                            if (!disksByIndex.TryGetValue(idx, out info)) {
+                                info = new StorageDriveHealthInfo { DiskIndex = idx };
+                                disksByIndex[idx] = info;
+                            }
+
+                            string friendly = (obj["FriendlyName"] as string ?? "").Trim();
+                            string msftModel = (obj["Model"] as string ?? "").Trim();
+                            if (!string.IsNullOrEmpty(friendly) && !friendly.StartsWith("PhysicalDisk", StringComparison.OrdinalIgnoreCase)) {
+                                info.Model = friendly;
+                            } else if (!string.IsNullOrEmpty(msftModel) && info.Model == "Unknown Drive") {
+                                info.Model = msftModel;
+                            }
+
+                            if (obj["BusType"] != null) {
+                                ushort bus = Convert.ToUInt16(obj["BusType"]);
+                                string mappedBus = MapMsftBusType(bus);
+                                if (!string.IsNullOrEmpty(mappedBus)) info.BusType = mappedBus;
+                            }
+
+                            ushort media = obj["MediaType"] != null ? Convert.ToUInt16(obj["MediaType"]) : (ushort)0;
+                            uint spindle = obj["SpindleSpeed"] != null ? Convert.ToUInt32(obj["SpindleSpeed"]) : 0U;
+                            if (media == 3) info.MediaType = "HDD";
+                            else if (media == 4) info.MediaType = "SSD";
+                            else if (media == 5) info.MediaType = "SCM";
+                            else if (spindle > 0) info.MediaType = "HDD";
+                            else if (string.Equals(info.BusType, "NVMe", StringComparison.OrdinalIgnoreCase)) info.MediaType = "SSD";
+
+                            if (!info.SizeBytes.HasValue && obj["Size"] != null) {
+                                ulong sz = Convert.ToUInt64(obj["Size"]);
+                                if (sz > 0) info.SizeBytes = sz;
+                            }
+
+                            if (obj["HealthStatus"] != null) {
+                                ushort hs = Convert.ToUInt16(obj["HealthStatus"]);
+                                if (hs == 0) {
+                                    if (info.HealthSeverity <= 1) {
+                                        info.HealthStatus = "Healthy";
+                                        info.HealthSeverity = 1;
+                                    }
+                                } else if (hs == 1) {
+                                    if (info.HealthSeverity < 2) {
+                                        info.HealthStatus = "Warning";
+                                        info.HealthSeverity = 2;
+                                    }
+                                } else if (hs == 2) {
+                                    info.HealthStatus = "Unhealthy";
+                                    info.HealthSeverity = 3;
+                                }
+                            }
+
+                            ushort[] opStatuses = obj["OperationalStatus"] as ushort[];
+                            if (opStatuses != null) {
+                                foreach (ushort op in opStatuses) {
+                                    if (op == 5) { // Predictive Failure
+                                        info.HealthStatus = "Predictive Failure";
+                                        info.HealthSeverity = 3;
+                                    } else if (op == 6 || op == 13 || op == 14 || op == 15) { // Error / Lost Communication / Failed Media
+                                        if (info.HealthSeverity < 3) {
+                                            info.HealthStatus = "Unhealthy";
+                                            info.HealthSeverity = 3;
+                                        }
+                                    } else if (op == 3 || op == 4 || op == 10 || op == 11) { // Degraded / Stressed / Stopped
+                                        if (info.HealthSeverity < 2) {
+                                            info.HealthStatus = "Degraded";
+                                            info.HealthSeverity = 2;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch { }
+
+            // 3. Storage reliability counters (Wear, Temperature, Uncorrected Errors)
+            try {
+                using (var searcher = new ManagementObjectSearcher(@"root\Microsoft\Windows\Storage", "SELECT DeviceId, Wear, Temperature, ReadErrorsUncorrected, WriteErrorsUncorrected FROM MSFT_StorageReliabilityCounter"))
+                using (var results = searcher.Get()) {
+                    foreach (ManagementObject obj in results) {
+                        using (obj) {
+                            string devId = (obj["DeviceId"] as string ?? "").Trim();
+                            int idx;
+                            if (!int.TryParse(devId, out idx)) continue;
+                            StorageDriveHealthInfo info;
+                            if (!disksByIndex.TryGetValue(idx, out info)) continue;
+
+                            if (obj["Wear"] != null) {
+                                byte wear = Convert.ToByte(obj["Wear"]);
+                                bool supportsWear = string.Equals(info.MediaType, "SSD", StringComparison.OrdinalIgnoreCase) ||
+                                                    string.Equals(info.MediaType, "SCM", StringComparison.OrdinalIgnoreCase) ||
+                                                    string.Equals(info.BusType, "NVMe", StringComparison.OrdinalIgnoreCase) ||
+                                                    wear > 0;
+                                if (supportsWear && wear <= 100) {
+                                    info.WearUsedPercent = wear;
+                                    info.HealthRemainingPercent = Math.Max(0, 100 - wear);
+                                }
+                            }
+
+                            if (obj["Temperature"] != null) {
+                                int temp = Convert.ToInt32(obj["Temperature"]);
+                                if (temp > 0 && temp <= 120) {
+                                    info.TemperatureCelsius = temp;
+                                }
+                            }
+
+                            ulong readErr = obj["ReadErrorsUncorrected"] != null ? Convert.ToUInt64(obj["ReadErrorsUncorrected"]) : 0UL;
+                            ulong writeErr = obj["WriteErrorsUncorrected"] != null ? Convert.ToUInt64(obj["WriteErrorsUncorrected"]) : 0UL;
+                            if ((readErr > 0 || writeErr > 0) && info.HealthSeverity < 2) {
+                                info.HealthStatus = "Warning";
+                                info.HealthSeverity = 2;
+                            }
+                        }
+                    }
+                }
+            } catch { }
+
+            // 4. Legacy WMI SMART FailurePredictStatus & ATA SMART Temperature (covers Win 7 & SATA/AHCI)
+            try {
+                using (var searcher = new ManagementObjectSearcher(@"root\wmi", "SELECT InstanceName, PredictFailure FROM MSStorageDriver_FailurePredictStatus"))
+                using (var results = searcher.Get()) {
+                    foreach (ManagementObject obj in results) {
+                        using (obj) {
+                            string inst = obj["InstanceName"] as string;
+                            var info = MatchByPnpId(inst, pnpByDisk, disksByIndex);
+                            if (info == null) continue;
+
+                            bool predFail = obj["PredictFailure"] != null && Convert.ToBoolean(obj["PredictFailure"]);
+                            if (predFail) {
+                                info.HealthStatus = "Predictive Failure";
+                                info.HealthSeverity = 3;
+                            } else if (info.HealthSeverity == 0) {
+                                info.HealthStatus = "Healthy";
+                                info.HealthSeverity = 1;
+                            }
+                        }
+                    }
+                }
+            } catch { }
+
+            try {
+                using (var searcher = new ManagementObjectSearcher(@"root\wmi", "SELECT InstanceName, VendorSpecific FROM MSStorageDriver_ATAPISmartData"))
+                using (var results = searcher.Get()) {
+                    foreach (ManagementObject obj in results) {
+                        using (obj) {
+                            string inst = obj["InstanceName"] as string;
+                            var info = MatchByPnpId(inst, pnpByDisk, disksByIndex);
+                            if (info == null || info.TemperatureCelsius.HasValue) continue;
+
+                            byte[] vendor = obj["VendorSpecific"] as byte[];
+                            if (vendor == null || vendor.Length < 14) continue;
+
+                            int? temp194 = null;
+                            int? temp190 = null;
+                            for (int off = 2; off + 12 <= vendor.Length; off += 12) {
+                                byte attrId = vendor[off];
+                                if (attrId == 194 || attrId == 190) {
+                                    int rawTemp = vendor[off + 5];
+                                    if (rawTemp >= 5 && rawTemp <= 110) {
+                                        if (attrId == 194) temp194 = rawTemp;
+                                        else temp190 = rawTemp;
+                                    }
+                                }
+                            }
+                            if (temp194.HasValue) info.TemperatureCelsius = temp194.Value;
+                            else if (temp190.HasValue) info.TemperatureCelsius = temp190.Value;
+                        }
+                    }
+                }
+            } catch { }
+
+            // 5. NVMe SMART / Health Information Log via IOCTL_STORAGE_QUERY_PROPERTY (for standardized DataUnitsWritten, PercentageUsed, Temp)
+            foreach (var info in disksByIndex.Values) {
+                if (string.Equals(info.BusType, "USB", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(info.MediaType, "HDD", StringComparison.OrdinalIgnoreCase)) {
+                    continue;
+                }
+                try {
+                    var nvme = DriveInterop.QueryNvmeHealthLog(info.DiskIndex);
+                    if (nvme.Success) {
+                        if (string.Equals(info.BusType, "Unknown", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(info.BusType, "SCSI", StringComparison.OrdinalIgnoreCase)) {
+                            info.BusType = "NVMe";
+                        }
+                        if (string.Equals(info.MediaType, "Unknown", StringComparison.OrdinalIgnoreCase)) {
+                            info.MediaType = "SSD";
+                        }
+                        if (nvme.TotalBytesWritten.HasValue) {
+                            info.TotalBytesWritten = nvme.TotalBytesWritten.Value;
+                        }
+                        if (nvme.PercentageUsed.HasValue && !info.HealthRemainingPercent.HasValue) {
+                            int used = nvme.PercentageUsed.Value;
+                            info.WearUsedPercent = used;
+                            info.HealthRemainingPercent = Math.Max(0, 100 - used);
+                        }
+                        if (nvme.TemperatureCelsius.HasValue && !info.TemperatureCelsius.HasValue) {
+                            info.TemperatureCelsius = nvme.TemperatureCelsius.Value;
+                        }
+                        if (nvme.CriticalWarning != 0) {
+                            info.HealthStatus = "Critical (NVMe)";
+                            info.HealthSeverity = 3;
+                        } else if (info.HealthSeverity == 0) {
+                            info.HealthStatus = "Healthy";
+                            info.HealthSeverity = 1;
+                        }
+                    }
+                } catch { }
+            }
+
+            var list = new List<StorageDriveHealthInfo>(disksByIndex.Values);
+            list.Sort((a, b) => a.DiskIndex.CompareTo(b.DiskIndex));
+            return list;
         }
     }
 }

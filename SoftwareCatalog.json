@@ -332,7 +332,7 @@
     {
       "name": "AnyDesk",
       "category": "IT, VPN & Security",
-      "wingetId": "AnyDeskSoftwareGmbH.AnyDesk",
+      "wingetId": "AnyDesk.AnyDesk",
       "type": "Winget",
       "detect": "AnyDesk"
     },
@@ -444,7 +444,7 @@
     {
       "name": "Google Drive",
       "category": "Cloud, Gaming & HW",
-      "wingetId": "Google.Drive",
+      "wingetId": "Google.GoogleDrive",
       "type": "Winget",
       "detect": "Google Drive"
     },

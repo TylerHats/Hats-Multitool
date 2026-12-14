@@ -224,7 +224,46 @@ namespace HMT.Updates {
                 apiError = DescribeNetworkError(ex);
             }
 
-            // Fallback: the version file on hatsthings.com plus the standard GitHub download URL. Signature checks still apply.
+            // Secondary fallback: GitHub /releases/latest HTTP redirect header avoids GitHub API 60/hr limit
+            try {
+                try { ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12; } catch { }
+                using (var handler = new HttpClientHandler { AllowAutoRedirect = false })
+                using (var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) }) {
+                    client.DefaultRequestHeaders.UserAgent.ParseAdd("HatsMultitool-Updater/" + Program.GetDisplayVersion().Replace(' ', '_'));
+                    using (var req = new HttpRequestMessage(HttpMethod.Get, ReleasesPageUrl))
+                    using (var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false)) {
+                        int code = (int)resp.StatusCode;
+                        if (code >= 300 && code < 400 && resp.Headers.Location != null) {
+                            string loc = resp.Headers.Location.IsAbsoluteUri
+                                ? resp.Headers.Location.ToString()
+                                : new Uri(new Uri(ReleasesPageUrl), resp.Headers.Location).ToString();
+                            var mTag = Regex.Match(loc, @"/releases/tag/([vV]?\d[^/?#]+)$", RegexOptions.CultureInvariant);
+                            SemVersion latest, current;
+                            if (mTag.Success && SemVersion.TryParse(mTag.Groups[1].Value, out latest) && !latest.IsPrerelease &&
+                                SemVersion.TryParse(currentVersion, out current)) {
+                                if (latest.CompareTo(current) <= 0) {
+                                    return new UpdateCheckResult { Status = UpdateCheckStatus.UpToDate, LatestVersion = latest, FromFallback = true, ReleasePageUrl = loc };
+                                }
+                                string tag = "v" + latest;
+                                string asset = "Hats-Multitool-" + tag + ".exe";
+                                return new UpdateCheckResult {
+                                    Status = UpdateCheckStatus.UpdateAvailable,
+                                    LatestVersion = latest,
+                                    AssetName = asset,
+                                    DownloadUrl = "https://github.com/" + RepoOwner + "/" + RepoName + "/releases/download/" + tag + "/" + asset,
+                                    ReleaseNotes = "Release notes could not be loaded (" + apiError.TrimEnd('.') + "). See the release page for details.",
+                                    ReleasePageUrl = loc,
+                                    FromFallback = true
+                                };
+                            }
+                        }
+                    }
+                }
+            } catch (OperationCanceledException) when (token.IsCancellationRequested) {
+                throw;
+            } catch { }
+
+            // Tertiary fallback: the version file on hatsthings.com plus the standard GitHub download URL. Signature checks still apply.
             try {
                 using (var client = CreateClient(TimeSpan.FromSeconds(10))) {
                     string text = (await client.GetStringAsync(FallbackVersionUrl).ConfigureAwait(false)).Trim();
@@ -342,6 +381,15 @@ namespace HMT.Updates {
                         IsTrusted = false,
                         SignerSubject = signer.Subject,
                         Message = "The file is signed, but not by the expected publisher (" + ExpectedPublisherCN + "). Signed by: " + signer.Subject
+                    };
+                }
+                string prodName = string.Empty;
+                try { prodName = FileVersionInfo.GetVersionInfo(path).ProductName ?? string.Empty; } catch { }
+                if (prodName.IndexOf("Hat's Multitool", StringComparison.OrdinalIgnoreCase) < 0) {
+                    return new SignatureCheckResult {
+                        IsTrusted = false,
+                        SignerSubject = signer.Subject,
+                        Message = "The signed file's ProductName is not Hat's Multitool (found: " + prodName + ")."
                     };
                 }
                 return new SignatureCheckResult { IsTrusted = true, SignerSubject = signer.Subject, Message = "Valid signature from " + ExpectedPublisherCN + "." };
@@ -486,23 +534,66 @@ namespace HMT.Updates {
             }
         }
 
+        private static void TryDeleteWithRetry(string path, int attempts = 5, int delayMs = 150) {
+            if (string.IsNullOrEmpty(path)) return;
+            for (int i = 0; i < attempts; i++) {
+                try {
+                    if (!File.Exists(path)) return;
+                    File.Delete(path);
+                    return;
+                } catch (IOException) {
+                    if (i + 1 < attempts) Thread.Sleep(delayMs);
+                } catch (UnauthorizedAccessException) {
+                    if (i + 1 < attempts) Thread.Sleep(delayMs);
+                } catch {
+                    return;
+                }
+            }
+        }
+
+        private static void MoveOrCopyWithFallback(string source, string destination) {
+            try {
+                if (File.Exists(destination)) File.Delete(destination);
+                File.Move(source, destination);
+            } catch (IOException) {
+                try {
+                    File.Copy(source, destination, true);
+                } catch {
+                    TryDeleteWithRetry(destination);
+                    throw;
+                }
+                TryDeleteWithRetry(source);
+            }
+        }
+
         // Throws on failure, after restoring the original exe. On success the caller must exit immediately.
         public static void SwapAndLaunch(string verifiedDownload, string assetName, bool cleanupOnExit) {
             string current = CurrentExePath;
             string target, backup, removeAfter;
             PlanSwap(current, assetName, File.Exists, out target, out backup, out removeAfter);
 
+            SignatureCheckResult stagedSig = AuthenticodeVerifier.Verify(verifiedDownload);
+            if (!stagedSig.IsTrusted) {
+                throw new InvalidOperationException("Staged update failed Authenticode verification before swap: " + stagedSig.Message);
+            }
+
             if (backup != null) {
                 if (File.Exists(backup)) File.Delete(backup);
                 File.Move(current, backup);
                 try {
-                    File.Move(verifiedDownload, target);
+                    MoveOrCopyWithFallback(verifiedDownload, target);
                 } catch {
+                    TryDeleteWithRetry(target);
                     File.Move(backup, current);
                     throw;
                 }
             } else {
-                File.Move(verifiedDownload, target);
+                try {
+                    MoveOrCopyWithFallback(verifiedDownload, target);
+                } catch {
+                    TryDeleteWithRetry(target);
+                    throw;
+                }
             }
 
             var psi = new ProcessStartInfo {
@@ -513,22 +604,37 @@ namespace HMT.Updates {
                             Process.GetCurrentProcess().Id.ToString(System.Globalization.CultureInfo.InvariantCulture) + " \"" + removeAfter + "\""
             };
             try {
+                SignatureCheckResult targetSig = AuthenticodeVerifier.Verify(target);
+                if (!targetSig.IsTrusted) {
+                    throw new InvalidOperationException("Target executable failed final Authenticode verification right before launch: " + targetSig.Message);
+                }
+                Process started = null;
                 try {
-                    Process.Start(psi);
+                    started = Process.Start(psi);
                 } catch (Win32Exception ex) when (ex.NativeErrorCode == 740) {
                     // ERROR_ELEVATION_REQUIRED: only possible if this process somehow isn't elevated; ask via UAC.
                     psi.UseShellExecute = true;
                     psi.Verb = "runas";
-                    Process.Start(psi);
+                    started = Process.Start(psi);
                 }
+                if (started == null) {
+                    throw new InvalidOperationException("Windows did not start the updated executable.");
+                }
+                started.Dispose();
             } catch {
                 // Put everything back so the original exe is still where the user left it.
-                try {
-                    if (backup != null) {
-                        File.Move(target, verifiedDownload);
-                        File.Move(backup, current);
+                if (backup != null) {
+                    try {
+                        if (File.Exists(target)) MoveOrCopyWithFallback(target, verifiedDownload);
+                    } catch {
+                        TryDeleteWithRetry(target);
                     }
-                } catch { }
+                    try {
+                        if (File.Exists(backup) && !File.Exists(current)) File.Move(backup, current);
+                    } catch { }
+                } else {
+                    TryDeleteWithRetry(target);
+                }
                 throw;
             }
         }

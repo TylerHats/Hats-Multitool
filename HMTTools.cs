@@ -1033,6 +1033,7 @@ namespace HMT.Tools {
                 sf.LineAlignment = StringAlignment.Center;
                 sf.Trimming = StringTrimming.EllipsisCharacter;
                 sf.FormatFlags = StringFormatFlags.NoWrap;
+                sf.HotkeyPrefix = System.Drawing.Text.HotkeyPrefix.None;
                 using (Font tabFont = isSelected ? new Font(Font, FontStyle.Bold) : new Font(Font, FontStyle.Regular))
                 using (SolidBrush textBrush = new SolidBrush(fg)) {
                     Rectangle textRect = new Rectangle(
@@ -1899,7 +1900,7 @@ namespace HMT.Tools {
                 ServicePointManager.DefaultConnectionLimit = 128;
                 ServicePointManager.Expect100Continue = false;
                 ServicePointManager.UseNagleAlgorithm = false;
-                ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)3072;
+                ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
             } catch { }
 
             long totalBytes = 0;
@@ -2039,7 +2040,7 @@ namespace HMT.Tools {
                 ServicePointManager.DefaultConnectionLimit = 128;
                 ServicePointManager.Expect100Continue = false;
                 ServicePointManager.UseNagleAlgorithm = false;
-                ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)3072;
+                ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
             } catch { }
 
             long totalBytes = 0;
