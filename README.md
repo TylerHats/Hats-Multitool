@@ -86,7 +86,7 @@ Open **About → Check for updates**. The app asks the GitHub Releases API for t
 - **`HMTTools.cs`**: Custom GDI+ WinForms controls (`DarkButton`, `DarkTextBox`, `DarkTabControl`, `SmoothProgressBar`, `SmoothGraphControl`) and `FastSpeedTestEngine`.
 - **`SoftwareCatalog.json`**: Dynamic remote software installation catalog fetched and parsed on-demand when opening the Programs module.
 - **`ExternalTools.json`**: Dynamic remote tools catalog fetched on-demand at runtime, with pinned SHA-256 checksums for fixed-version and hosted tools.
-- **`OneLineRun.ps1`**: Web downloader and bootstrap runner script for seamless one-liner execution. `irm mt.htsth.app` redirects to the copy hosted at `hatsthings.com/MultitoolFiles/OneLineRun.ps1`, so changes here only go live once that copy is re-signed and re-uploaded.
+- **`OneLineRun.ps1`**: Web downloader and bootstrap runner script for seamless one-liner execution (`irm mt.htsth.app | iex`). Authenticode-signed directly in the repository (byte-preserved via `.gitattributes`) so `mt.htsth.app` can redirect straight to `raw.githubusercontent.com/TylerHats/Hats-Multitool/main/OneLineRun.ps1`; re-sign before pushing whenever this file is edited.
 - **`app.manifest`**: Application manifest template requesting elevation (`requireAdministrator`) and Per-Monitor V2 DPI awareness.
 - **`HatsMultitool.csproj`**: Modern SDK-style project file targeting .NET Framework 4.8 via `Microsoft.NETFramework.ReferenceAssemblies`.
 
