@@ -97,7 +97,7 @@ Open **About → Check for updates**. The app asks the GitHub Releases API for t
 To compile the standalone Windows executable from source using the .NET SDK:
 
 ```bash
-dotnet build HatsMultitool.csproj -c Release -p:Version=6.4.0
+dotnet build HatsMultitool.csproj -c Release -p:Version=6.5.0
 ```
 
 The resulting standalone executable will be located at:

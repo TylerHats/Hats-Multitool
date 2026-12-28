@@ -80,7 +80,9 @@ namespace HMT {
                         }
 
                         if (mainMenu.NextAction == "Setup") {
-                            RunSetupWorkflow();
+                            if (RunSetupWorkflow()) {
+                                break;
+                            }
                         } else if (mainMenu.NextAction == "Tools") {
                             using (var toolsMenu = new ToolsForm()) {
                                 toolsMenu.ShowDialog();
@@ -99,10 +101,10 @@ namespace HMT {
             return 0;
         }
 
-        private static void RunSetupWorkflow() {
+        private static bool RunSetupWorkflow() {
             using (var selector = new SetupSelectorForm()) {
                 if (selector.ShowDialog() != DialogResult.OK || selector.SelectedModules.Count == 0) {
-                    return;
+                    return false;
                 }
 
                 var steps = selector.SelectedModules;
@@ -142,6 +144,9 @@ namespace HMT {
                             case "Programs":
                                 using (var prog = new ProgramsForm(stepTitle)) {
                                     prog.ShowDialog();
+                                    if (prog.RequestApplicationExit) {
+                                        return true;
+                                    }
                                 }
                                 break;
                         }
@@ -150,6 +155,7 @@ namespace HMT {
                     }
                 }
             }
+            return false;
         }
     }
 }

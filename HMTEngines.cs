@@ -2015,11 +2015,14 @@ namespace HMT.Engines {
                 Directory.CreateDirectory(officeDir);
             }
 
-            // Check if Office\Data and setup.exe are already unpacked
-            bool existingData = Directory.Exists(Path.Combine(officeDir, "Office", "Data"));
+            // Check if Office\Data and setup.exe are already unpacked and marked ready
+            string dataDir = Path.Combine(officeDir, "Office", "Data");
+            string readyMarker = Path.Combine(officeDir, ".payload_ready");
+            bool existingData = Directory.Exists(dataDir) && Directory.GetFiles(dataDir, "*", SearchOption.AllDirectories).Length > 0;
             bool existingSetup = File.Exists(Path.Combine(officeDir, "setup.exe"));
+            bool existingReady = File.Exists(readyMarker);
 
-            if (existingData && existingSetup) {
+            if (existingData && existingSetup && existingReady) {
                 progress?.Report(new BloatProgressInfo {
                     Status = "Found local " + displayName + " payload...",
                     Detail = "Using existing decompressed payload in ExtPrograms\\MicrosoftOffice...",
@@ -2259,51 +2262,61 @@ namespace HMT.Engines {
                     ProgressPercentage = 80
                 });
 
-                await Task.Run(() => {
-                    // Zip-slip protection: every entry must resolve to a path inside the Office folder.
-                    string extractRoot = Path.GetFullPath(officeDir);
-                    if (!extractRoot.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal)) {
-                        extractRoot += Path.DirectorySeparatorChar;
-                    }
-                    using (var fs = File.OpenRead(zipPath))
-                    using (var archive = new ZipArchive(fs, ZipArchiveMode.Read)) {
-                        // Validate the whole archive first so a malicious entry aborts before anything is written.
-                        foreach (var entry in archive.Entries) {
-                            string checkPath = Path.GetFullPath(Path.Combine(extractRoot, entry.FullName));
-                            if (!checkPath.StartsWith(extractRoot, StringComparison.OrdinalIgnoreCase)) {
-                                throw new InvalidOperationException("The downloaded archive was rejected because the entry '" + entry.FullName + "' would be extracted outside the destination folder.");
-                            }
+                try { if (File.Exists(readyMarker)) File.Delete(readyMarker); } catch { }
+
+                try {
+                    await Task.Run(() => {
+                        // Zip-slip protection: every entry must resolve to a path inside the Office folder.
+                        string extractRoot = Path.GetFullPath(officeDir);
+                        if (!extractRoot.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal)) {
+                            extractRoot += Path.DirectorySeparatorChar;
                         }
-                        int totalEntries = archive.Entries.Count;
-                        int currentEntry = 0;
-                        foreach (var entry in archive.Entries) {
-                            if (ct.IsCancellationRequested) ct.ThrowIfCancellationRequested();
-                            currentEntry++;
-                            string destinationPath = Path.GetFullPath(Path.Combine(extractRoot, entry.FullName));
-                            if (!destinationPath.StartsWith(extractRoot, StringComparison.OrdinalIgnoreCase)) {
-                                continue;
-                            }
-                            string destDir = Path.GetDirectoryName(destinationPath);
-                            if (!Directory.Exists(destDir) && !string.IsNullOrEmpty(destDir)) {
-                                Directory.CreateDirectory(destDir);
-                            }
-                            if (!string.IsNullOrEmpty(entry.Name)) {
-                                using (var entryStream = entry.Open())
-                                using (var outStream = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None)) {
-                                    entryStream.CopyTo(outStream);
+                        using (var fs = File.OpenRead(zipPath))
+                        using (var archive = new ZipArchive(fs, ZipArchiveMode.Read)) {
+                            // Validate the whole archive first so a malicious entry aborts before anything is written.
+                            foreach (var entry in archive.Entries) {
+                                string checkPath = Path.GetFullPath(Path.Combine(extractRoot, entry.FullName));
+                                if (!checkPath.StartsWith(extractRoot, StringComparison.OrdinalIgnoreCase)) {
+                                    throw new InvalidOperationException("The downloaded archive was rejected because the entry '" + entry.FullName + "' would be extracted outside the destination folder.");
                                 }
                             }
-                            if (currentEntry % 5 == 0 || currentEntry == totalEntries) {
-                                int extractPct = 80 + (int)((currentEntry * 15.0) / Math.Max(1, totalEntries));
-                                progress?.Report(new BloatProgressInfo {
-                                    Status = "Extracting " + displayName + " payload...",
-                                    Detail = string.Format("Extracting file {0} of {1}...", currentEntry, totalEntries),
-                                    ProgressPercentage = extractPct
-                                });
+                            int totalEntries = archive.Entries.Count;
+                            int currentEntry = 0;
+                            foreach (var entry in archive.Entries) {
+                                if (ct.IsCancellationRequested) ct.ThrowIfCancellationRequested();
+                                currentEntry++;
+                                string destinationPath = Path.GetFullPath(Path.Combine(extractRoot, entry.FullName));
+                                if (!destinationPath.StartsWith(extractRoot, StringComparison.OrdinalIgnoreCase)) {
+                                    continue;
+                                }
+                                string destDir = Path.GetDirectoryName(destinationPath);
+                                if (!Directory.Exists(destDir) && !string.IsNullOrEmpty(destDir)) {
+                                    Directory.CreateDirectory(destDir);
+                                }
+                                if (!string.IsNullOrEmpty(entry.Name)) {
+                                    using (var entryStream = entry.Open())
+                                    using (var outStream = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None)) {
+                                        entryStream.CopyTo(outStream);
+                                    }
+                                }
+                                if (currentEntry % 5 == 0 || currentEntry == totalEntries) {
+                                    int extractPct = 80 + (int)((currentEntry * 15.0) / Math.Max(1, totalEntries));
+                                    progress?.Report(new BloatProgressInfo {
+                                        Status = "Extracting " + displayName + " payload...",
+                                        Detail = string.Format("Extracting file {0} of {1}...", currentEntry, totalEntries),
+                                        ProgressPercentage = extractPct
+                                    });
+                                }
                             }
                         }
-                    }
-                }, ct);
+                    }, ct);
+                } catch (InvalidDataException) {
+                    try { if (File.Exists(zipPath)) File.Delete(zipPath); } catch { }
+                    throw;
+                }
+
+                File.WriteAllText(readyMarker, "ok", new UTF8Encoding(false));
+                try { if (File.Exists(zipPath)) File.Delete(zipPath); } catch { }
             }
 
             ct.ThrowIfCancellationRequested();
@@ -2314,16 +2327,19 @@ namespace HMT.Engines {
                 var found = Directory.GetFiles(officeDir, "setup.exe", SearchOption.AllDirectories);
                 if (found.Length > 0) setupExe = found[0];
             }
+            if (!File.Exists(setupExe)) {
+                throw new FileNotFoundException("Office setup.exe was not found in the extracted payload.", setupExe);
+            }
             string setupDir = Path.GetDirectoryName(setupExe);
 
             // Generate configuration.xml
             string xmlPath = Path.Combine(setupDir, "configuration.xml");
             string xmlContent = string.Format(
                 "<Configuration>\n  <Add SourcePath=\"{0}\" OfficeClientEdition=\"64\" Channel=\"Current\">\n    <Product ID=\"{1}\">\n      <Language ID=\"en-us\" />\n    </Product>\n  </Add>\n  <Display Level=\"Full\" AcceptEULA=\"TRUE\" />\n  <Property Name=\"AUTOACTIVATE\" Value=\"0\" />\n</Configuration>",
-                setupDir,
+                System.Security.SecurityElement.Escape(setupDir),
                 productID
             );
-            File.WriteAllText(xmlPath, xmlContent, Encoding.UTF8);
+            File.WriteAllText(xmlPath, xmlContent, new UTF8Encoding(false));
 
             progress?.Report(new BloatProgressInfo {
                 Status = "Launching " + displayName + " setup...",
@@ -2338,7 +2354,14 @@ namespace HMT.Engines {
                 CreateNoWindow = true,
                 UseShellExecute = false
             };
-            Process.Start(psiSetup);
+            var setupProc = Process.Start(psiSetup);
+            if (setupProc != null) {
+                try {
+                    NativeMethods.RegisterDeferredCleanup(setupProc.Id, Path.GetFileName(setupExe), officeDir);
+                } finally {
+                    try { setupProc.Dispose(); } catch { }
+                }
+            }
 
             progress?.Report(new BloatProgressInfo {
                 Status = "Launched: " + displayName,

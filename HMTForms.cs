@@ -1794,6 +1794,7 @@ namespace HMT.Forms {
 
     // --- Programs Form ---
     public class ProgramsForm : Form {
+        public bool RequestApplicationExit { get; private set; }
         private DarkTabControl tabControl;
         private Dictionary<string, CheckBox> checkBoxes = new Dictionary<string, CheckBox>();
         private CheckBox chkAutoExit;
@@ -1989,6 +1990,14 @@ namespace HMT.Forms {
 
             this.Shown += async (s, e) => {
                 await InitializeProgramsModuleAsync(false);
+            };
+
+            this.FormClosing += (s, e) => {
+                if (isInstalling) {
+                    try { currentProgCts?.Cancel(); } catch { }
+                    try { officeCts?.Cancel(); } catch { }
+                    officeSkipTcs?.TrySetResult(true);
+                }
             };
 
             this.Load += (s, e) => DarkTheme.ApplyDarkTitleBar(this);
@@ -2193,150 +2202,154 @@ namespace HMT.Forms {
             btnInstall.Enabled = false;
             btnSkip.Enabled = true;
 
-            foreach (var cb in checkBoxes.Values) {
-                cb.Enabled = false;
-            }
-
-            // Check if Office/Outlook is selected to run in parallel
-            SoftwareItem officeItem = null;
-            for (int i = 0; i < selectedItems.Count; i++) {
-                if (selectedItems[i].Type == "MSOffice" || selectedItems[i].Type == "MSOutlook") {
-                    officeItem = selectedItems[i];
-                    break;
-                }
-            }
-
-            officeCts = new CancellationTokenSource();
-            officeSkipTcs = new TaskCompletionSource<bool>();
-            Task officeTask = null;
-            if (officeItem != null) {
-                lblMsStatus.Visible = true;
-                lblMsDetail.Visible = true;
-                msProgressBar.Visible = true;
-
-                bool isAll = officeItem.Type == "MSOffice";
-                bool msProgressActive = true;
-                var msProgress = new Progress<BloatProgressInfo>(info => {
-                    if (!this.IsDisposed && msProgressActive) {
-                        lblMsStatus.Text = info.Status;
-                        lblMsDetail.Text = info.Detail;
-                        msProgressBar.Value = info.ProgressPercentage;
-                    }
-                });
-
-                officeTask = Task.Run(async () => {
-                    try {
-                        await ProgramInstallerEngine.DeployOfficeAsync(isAll, msProgress, officeCts.Token);
-                    } catch (OperationCanceledException) {
-                        if (!this.IsDisposed) {
-                            try {
-                                this.BeginInvoke((Action)(() => {
-                                    lblMsStatus.Text = "Microsoft Office: Cancelled";
-                                    lblMsDetail.Text = "Skipped by user.";
-                                }));
-                            } catch { }
-                        }
-                    } catch (Exception ex) {
-                        if (!this.IsDisposed) {
-                            try {
-                                this.BeginInvoke((Action)(() => {
-                                    lblMsStatus.Text = "Microsoft Office: Error";
-                                    lblMsDetail.Text = ex.Message;
-                                }));
-                            } catch { }
-                        }
-                    } finally {
-                        msProgressActive = false;
-                    }
-                });
-            }
-
-            // Install standard programs sequentially with individual CancellationTokenSource
-            var wingetItems = new List<SoftwareItem>();
-            foreach (var item in selectedItems) {
-                if (item.Type == "Winget") wingetItems.Add(item);
-            }
-
-            totalWingetCount = wingetItems.Count;
-            skipPendingCount = 0;
-            activeWingetIndex = 0;
-
-            for (int i = 0; i < totalWingetCount; i++) {
-                activeWingetIndex = i;
-                var item = wingetItems[i];
-
-                if (skipPendingCount > 0) {
-                    skipPendingCount--;
-                    lblStatus.Text = "Skipped: " + item.Name;
-                    lblDetail.Text = "Skipped by user request.";
-                    int subPct = (int)(((i + 1.0) / Math.Max(1, totalWingetCount)) * 100);
-                    progressBar.Value = Math.Max(0, Math.Min(100, subPct));
-                    continue;
+            try {
+                foreach (var cb in checkBoxes.Values) {
+                    cb.Enabled = false;
                 }
 
-                currentProgCts = new CancellationTokenSource();
-                btnSkip.Enabled = true;
+                // Check if Office/Outlook is selected to run in parallel
+                SoftwareItem officeItem = null;
+                for (int i = 0; i < selectedItems.Count; i++) {
+                    if (selectedItems[i].Type == "MSOffice" || selectedItems[i].Type == "MSOutlook") {
+                        officeItem = selectedItems[i];
+                        break;
+                    }
+                }
 
-                bool progProgressActive = true;
-                var progProgress = new Progress<ProgramProgressInfo>(info => {
-                    if (!this.IsDisposed && progProgressActive) {
-                        lblStatus.Text = info.StatusText;
-                        lblDetail.Text = info.DetailText;
-                        int subPct = (int)(((i + (info.ProgressPercentage / 100.0)) / Math.Max(1, totalWingetCount)) * 100);
+                officeCts = new CancellationTokenSource();
+                officeSkipTcs = new TaskCompletionSource<bool>();
+                Task officeTask = null;
+                if (officeItem != null) {
+                    lblMsStatus.Visible = true;
+                    lblMsDetail.Visible = true;
+                    msProgressBar.Visible = true;
+
+                    bool isAll = officeItem.Type == "MSOffice";
+                    bool msProgressActive = true;
+                    var msProgress = new Progress<BloatProgressInfo>(info => {
+                        if (!this.IsDisposed && msProgressActive) {
+                            lblMsStatus.Text = info.Status;
+                            lblMsDetail.Text = info.Detail;
+                            msProgressBar.Value = info.ProgressPercentage;
+                        }
+                    });
+
+                    officeTask = Task.Run(async () => {
+                        try {
+                            await ProgramInstallerEngine.DeployOfficeAsync(isAll, msProgress, officeCts.Token);
+                        } catch (OperationCanceledException) {
+                            if (!this.IsDisposed) {
+                                try {
+                                    this.BeginInvoke((Action)(() => {
+                                        lblMsStatus.Text = "Microsoft Office: Cancelled";
+                                        lblMsDetail.Text = "Skipped by user.";
+                                    }));
+                                } catch { }
+                            }
+                        } catch (Exception ex) {
+                            if (!this.IsDisposed) {
+                                try {
+                                    this.BeginInvoke((Action)(() => {
+                                        lblMsStatus.Text = "Microsoft Office: Error";
+                                        lblMsDetail.Text = ex.Message;
+                                    }));
+                                } catch { }
+                            }
+                        } finally {
+                            msProgressActive = false;
+                        }
+                    });
+                }
+
+                // Install standard programs sequentially with individual CancellationTokenSource
+                var wingetItems = new List<SoftwareItem>();
+                foreach (var item in selectedItems) {
+                    if (item.Type == "Winget") wingetItems.Add(item);
+                }
+
+                totalWingetCount = wingetItems.Count;
+                skipPendingCount = 0;
+                activeWingetIndex = 0;
+
+                for (int i = 0; i < totalWingetCount; i++) {
+                    activeWingetIndex = i;
+                    var item = wingetItems[i];
+
+                    if (skipPendingCount > 0) {
+                        skipPendingCount--;
+                        lblStatus.Text = "Skipped: " + item.Name;
+                        lblDetail.Text = "Skipped by user request.";
+                        int subPct = (int)(((i + 1.0) / Math.Max(1, totalWingetCount)) * 100);
                         progressBar.Value = Math.Max(0, Math.Min(100, subPct));
+                        continue;
                     }
-                });
 
-                try {
-                    await ProgramInstallerEngine.InstallProgramDirectAsync(item, i, totalWingetCount, progProgress, currentProgCts.Token);
-                    if (currentProgCts.IsCancellationRequested) {
+                    currentProgCts = new CancellationTokenSource();
+                    btnSkip.Enabled = true;
+
+                    bool progProgressActive = true;
+                    var progProgress = new Progress<ProgramProgressInfo>(info => {
+                        if (!this.IsDisposed && progProgressActive) {
+                            lblStatus.Text = info.StatusText;
+                            lblDetail.Text = info.DetailText;
+                            int subPct = (int)(((i + (info.ProgressPercentage / 100.0)) / Math.Max(1, totalWingetCount)) * 100);
+                            progressBar.Value = Math.Max(0, Math.Min(100, subPct));
+                        }
+                    });
+
+                    try {
+                        await ProgramInstallerEngine.InstallProgramDirectAsync(item, i, totalWingetCount, progProgress, currentProgCts.Token);
+                        if (currentProgCts.IsCancellationRequested) {
+                            lblStatus.Text = "Skipped: " + item.Name;
+                            lblDetail.Text = "Moving to next program...";
+                        }
+                    } catch (OperationCanceledException) {
                         lblStatus.Text = "Skipped: " + item.Name;
                         lblDetail.Text = "Moving to next program...";
-                    }
-                } catch (OperationCanceledException) {
-                    lblStatus.Text = "Skipped: " + item.Name;
-                    lblDetail.Text = "Moving to next program...";
-                } catch (Exception ex) {
-                    lblStatus.Text = "Failed: " + item.Name;
-                    lblDetail.Text = ex.Message;
-                } finally {
-                    progProgressActive = false;
-                    if (currentProgCts != null) {
-                        try { currentProgCts.Dispose(); } catch { }
-                        currentProgCts = null;
+                    } catch (Exception ex) {
+                        lblStatus.Text = "Failed: " + item.Name;
+                        lblDetail.Text = ex.Message;
+                    } finally {
+                        progProgressActive = false;
+                        if (currentProgCts != null) {
+                            try { currentProgCts.Dispose(); } catch { }
+                            currentProgCts = null;
+                        }
                     }
                 }
-            }
 
-            activeWingetIndex = totalWingetCount;
-            currentProgCts = null;
+                activeWingetIndex = totalWingetCount;
+                currentProgCts = null;
 
-            if (officeTask != null && !officeTask.IsCompleted) {
-                if (officeCts.IsCancellationRequested) {
-                    lblStatus.Text = "Microsoft Office skipped.";
-                } else {
-                    lblStatus.Text = "Waiting for Microsoft Office deployment to finish...";
-                    lblDetail.Text = "Click 'Skip Current' to abort Office payload and proceed.";
-                    progressBar.Value = 100;
-                    btnSkip.Enabled = true;
-                    try {
-                        await Task.WhenAny(officeTask, officeSkipTcs.Task);
-                    } catch { }
+                if (officeTask != null && !officeTask.IsCompleted) {
+                    if (officeCts.IsCancellationRequested) {
+                        lblStatus.Text = "Microsoft Office skipped.";
+                    } else {
+                        lblStatus.Text = "Waiting for Microsoft Office deployment to finish...";
+                        lblDetail.Text = "Click 'Skip Current' to abort Office payload and proceed.";
+                        progressBar.Value = 100;
+                        btnSkip.Enabled = true;
+                        try {
+                            await Task.WhenAny(officeTask, officeSkipTcs.Task);
+                        } catch { }
+                    }
                 }
+
+                lblStatus.Text = "All selected installations completed!";
+                lblDetail.Text = "";
+                progressBar.Value = 100;
+                btnSkip.Enabled = false;
+            } finally {
+                isInstalling = false;
             }
 
-            lblStatus.Text = "All selected installations completed!";
-            lblDetail.Text = "";
-            progressBar.Value = 100;
-            btnSkip.Enabled = false;
             await Task.Delay(800);
 
             if (chkAutoExit.Checked) {
-                Application.Exit();
-            } else {
-                this.DialogResult = DialogResult.OK;
-                this.Close();
+                this.RequestApplicationExit = true;
             }
+            this.DialogResult = DialogResult.OK;
+            this.Close();
         }
     }
 

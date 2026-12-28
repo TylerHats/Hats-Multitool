@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -10,6 +12,15 @@ using Microsoft.Win32.SafeHandles;
 
 namespace HMT {
     public static class NativeMethods {
+        private sealed class DeferredCleanupEntry {
+            public int Pid { get; set; }
+            public string ImageName { get; set; }
+            public string DirectoryPath { get; set; }
+        }
+
+        private static readonly object _deferredLock = new object();
+        private static readonly List<DeferredCleanupEntry> _deferredCleanups = new List<DeferredCleanupEntry>();
+
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
@@ -19,6 +30,217 @@ namespace HMT {
 
         [DllImport("dwmapi.dll")]
         public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+        public static void RegisterDeferredCleanup(int pid, string imageName, string directoryPath) {
+            if (pid <= 0 || string.IsNullOrWhiteSpace(directoryPath)) return;
+
+            string normalizedDir = NormalizeDir(directoryPath);
+            if (string.IsNullOrEmpty(normalizedDir)) return;
+
+            string normalizedImage = Path.GetFileName((imageName ?? string.Empty).Trim());
+            if (!string.IsNullOrEmpty(normalizedImage) &&
+                !normalizedImage.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) {
+                normalizedImage += ".exe";
+            }
+
+            lock (_deferredLock) {
+                _deferredCleanups.RemoveAll(e => string.Equals(e.DirectoryPath, normalizedDir, StringComparison.OrdinalIgnoreCase));
+                _deferredCleanups.Add(new DeferredCleanupEntry {
+                    Pid = pid,
+                    ImageName = normalizedImage,
+                    DirectoryPath = normalizedDir
+                });
+            }
+        }
+
+        private static string NormalizeDir(string path) {
+            if (string.IsNullOrWhiteSpace(path)) return string.Empty;
+            try {
+                return Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            } catch {
+                return path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            }
+        }
+
+        private static bool IsSameOrSubPath(string candidate, string basePath) {
+            if (string.IsNullOrEmpty(candidate) || string.IsNullOrEmpty(basePath)) return false;
+            if (string.Equals(candidate, basePath, StringComparison.OrdinalIgnoreCase)) return true;
+            return candidate.StartsWith(basePath + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsAncestorOfDeferred(string path, List<DeferredCleanupEntry> activeDeferred) {
+            string normPath = NormalizeDir(path);
+            if (string.IsNullOrEmpty(normPath) || activeDeferred == null) return false;
+            foreach (var entry in activeDeferred) {
+                string deferredDir = NormalizeDir(entry.DirectoryPath);
+                if (!string.Equals(normPath, deferredDir, StringComparison.OrdinalIgnoreCase) &&
+                    IsSameOrSubPath(deferredDir, normPath)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool IsPathProtectedByDeferred(string path, List<DeferredCleanupEntry> activeDeferred) {
+            string normPath = NormalizeDir(path);
+            if (string.IsNullOrEmpty(normPath) || activeDeferred == null) return false;
+            foreach (var entry in activeDeferred) {
+                string deferredDir = NormalizeDir(entry.DirectoryPath);
+                if (IsSameOrSubPath(normPath, deferredDir) || IsSameOrSubPath(deferredDir, normPath)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool IsDeferredProcessRunning(DeferredCleanupEntry entry) {
+            if (entry == null || entry.Pid <= 0) return false;
+            try {
+                using (var proc = Process.GetProcessById(entry.Pid)) {
+                    if (proc.HasExited) return false;
+                    string procName = proc.ProcessName;
+                    if (!string.IsNullOrEmpty(entry.ImageName)) {
+                        string expectedName = Path.GetFileNameWithoutExtension(entry.ImageName);
+                        return string.Equals(procName, expectedName, StringComparison.OrdinalIgnoreCase);
+                    }
+                    entry.ImageName = procName + ".exe";
+                    return true;
+                }
+            } catch {
+                return false;
+            }
+        }
+
+        private static void DeleteDirectoryContentsExceptProtected(string rootDir, List<DeferredCleanupEntry> activeDeferred) {
+            if (string.IsNullOrEmpty(rootDir) || !Directory.Exists(rootDir)) return;
+
+            if (!IsPathProtectedByDeferred(rootDir, activeDeferred)) {
+                try { Directory.Delete(rootDir, true); } catch { }
+                return;
+            }
+
+            if (!IsAncestorOfDeferred(rootDir, activeDeferred)) {
+                return;
+            }
+
+            try {
+                foreach (string file in Directory.GetFiles(rootDir)) {
+                    try { File.Delete(file); } catch { }
+                }
+            } catch { }
+
+            try {
+                foreach (string subDir in Directory.GetDirectories(rootDir)) {
+                    if (!IsPathProtectedByDeferred(subDir, activeDeferred)) {
+                        try { Directory.Delete(subDir, true); } catch { }
+                    } else if (IsAncestorOfDeferred(subDir, activeDeferred)) {
+                        DeleteDirectoryContentsExceptProtected(subDir, activeDeferred);
+                    }
+                }
+            } catch { }
+        }
+
+        private static string GetCurrentExecutablePath(string irmTarget) {
+            if (!string.IsNullOrEmpty(irmTarget)) return irmTarget;
+            try {
+                string mainModule = Process.GetCurrentProcess().MainModule?.FileName;
+                if (!string.IsNullOrEmpty(mainModule)) return mainModule;
+            } catch { }
+            try {
+                string appPath = System.Windows.Forms.Application.ExecutablePath;
+                if (!string.IsNullOrEmpty(appPath)) return appPath;
+            } catch { }
+            return null;
+        }
+
+        internal static string BuildCleanupScript(int deferredCount, bool hasDedicatedCleanupDir) {
+            var sb = new StringBuilder();
+            sb.Append("@echo off\r\n");
+            sb.Append("setlocal DisableDelayedExpansion\r\n");
+
+            // Phase 1: Immediate HMT executable cleanup (up to ~60s retry loop for exit/AV locks)
+            sb.Append("if not defined HMT_EXE_PATH goto after_exe\r\n");
+            sb.Append("set /a EXE_TRIES=0\r\n");
+            sb.Append(":exe_loop\r\n");
+            sb.Append("if not exist \"%HMT_EXE_PATH%\" goto after_exe\r\n");
+            sb.Append("del /f /q \"%HMT_EXE_PATH%\" >nul 2>&1\r\n");
+            sb.Append("if not exist \"%HMT_EXE_PATH%\" goto after_exe\r\n");
+            sb.Append("set /a EXE_TRIES+=1\r\n");
+            sb.Append("if %EXE_TRIES% GEQ 60 goto after_exe\r\n");
+            sb.Append("\"%SystemRoot%\\System32\\ping.exe\" -n 2 127.0.0.1 >nul\r\n");
+            sb.Append("goto exe_loop\r\n");
+            sb.Append(":after_exe\r\n");
+
+            // Phase 2: Immediate cleanup for non-deferred ExtPrograms directories
+            for (int n = 1; n <= 2; n++) {
+                string varName = "HMT_IMMEDIATE_EXT_" + n.ToString(CultureInfo.InvariantCulture);
+                sb.AppendFormat(CultureInfo.InvariantCulture, "if not defined {0} goto after_imm_{1}\r\n", varName, n);
+                sb.AppendFormat(CultureInfo.InvariantCulture, "set /a IMM{0}_TRIES=0\r\n", n);
+                sb.AppendFormat(CultureInfo.InvariantCulture, ":imm{0}_loop\r\n", n);
+                sb.AppendFormat(CultureInfo.InvariantCulture, "if not exist \"%{0}%\" goto after_imm_{1}\r\n", varName, n);
+                sb.AppendFormat(CultureInfo.InvariantCulture, "rd /s /q \"%{0}%\" >nul 2>&1\r\n", varName);
+                sb.AppendFormat(CultureInfo.InvariantCulture, "if not exist \"%{0}%\" goto after_imm_{1}\r\n", varName, n);
+                sb.AppendFormat(CultureInfo.InvariantCulture, "set /a IMM{0}_TRIES+=1\r\n", n);
+                sb.AppendFormat(CultureInfo.InvariantCulture, "if %IMM{0}_TRIES% GEQ 3 goto after_imm_{0}\r\n", n);
+                sb.Append("\"%SystemRoot%\\System32\\ping.exe\" -n 2 127.0.0.1 >nul\r\n");
+                sb.AppendFormat(CultureInfo.InvariantCulture, "goto imm{0}_loop\r\n", n);
+                sb.AppendFormat(CultureInfo.InvariantCulture, ":after_imm_{0}\r\n", n);
+            }
+
+            // Phase 3: Deferred installer payload cleanup (wait for PID+image, grace period, atomic rename guard, then remove)
+            for (int i = 0; i < deferredCount; i++) {
+                sb.AppendFormat(CultureInfo.InvariantCulture, "if not defined HMT_WAIT_DIR_{0} goto after_{0}\r\n", i);
+                sb.AppendFormat(CultureInfo.InvariantCulture, "if not defined HMT_WAIT_PID_{0} goto grace_{0}\r\n", i);
+                sb.AppendFormat(CultureInfo.InvariantCulture, "if not defined HMT_WAIT_IMG_{0} goto grace_{0}\r\n", i);
+                sb.AppendFormat(CultureInfo.InvariantCulture, "set /a W{0}=0\r\n", i);
+                sb.AppendFormat(CultureInfo.InvariantCulture, ":wait_{0}\r\n", i);
+                sb.AppendFormat(
+                    CultureInfo.InvariantCulture,
+                    "\"%SystemRoot%\\System32\\tasklist.exe\" /FI \"PID eq %HMT_WAIT_PID_{0}%\" /FI \"IMAGENAME eq %HMT_WAIT_IMG_{0}%\" /FO CSV /NH 2>nul | \"%SystemRoot%\\System32\\findstr.exe\" /L /I /C:\"%HMT_WAIT_IMG_{0}%\" >nul\r\n",
+                    i);
+                sb.AppendFormat(CultureInfo.InvariantCulture, "if errorlevel 1 goto grace_{0}\r\n", i);
+                sb.AppendFormat(CultureInfo.InvariantCulture, "set /a W{0}+=1\r\n", i);
+                sb.AppendFormat(CultureInfo.InvariantCulture, "if %W{0}% GEQ 1440 goto after_{0}\r\n", i);
+                sb.Append("\"%SystemRoot%\\System32\\ping.exe\" -n 6 127.0.0.1 >nul\r\n");
+                sb.AppendFormat(CultureInfo.InvariantCulture, "goto wait_{0}\r\n", i);
+
+                sb.AppendFormat(CultureInfo.InvariantCulture, ":grace_{0}\r\n", i);
+                sb.Append("\"%SystemRoot%\\System32\\ping.exe\" -n 11 127.0.0.1 >nul\r\n");
+                sb.AppendFormat(CultureInfo.InvariantCulture, "set /a D{0}=0\r\n", i);
+                sb.AppendFormat(CultureInfo.InvariantCulture, ":del_{0}\r\n", i);
+                sb.AppendFormat(CultureInfo.InvariantCulture, "if not exist \"%HMT_WAIT_DIR_{0}%\" goto after_{0}\r\n", i);
+                sb.AppendFormat(CultureInfo.InvariantCulture, "if exist \"%HMT_WAIT_DEL_{0}%\" rd /s /q \"%HMT_WAIT_DEL_{0}%\" >nul 2>&1\r\n", i);
+                sb.AppendFormat(CultureInfo.InvariantCulture, "ren \"%HMT_WAIT_DIR_{0}%\" \"%HMT_WAIT_DEL_NAME_{0}%\" >nul 2>&1\r\n", i);
+                sb.AppendFormat(CultureInfo.InvariantCulture, "if not errorlevel 1 goto rm_{0}\r\n", i);
+                sb.AppendFormat(CultureInfo.InvariantCulture, "set /a D{0}+=1\r\n", i);
+                sb.AppendFormat(CultureInfo.InvariantCulture, "if %D{0}% GEQ 120 goto after_{0}\r\n", i);
+                sb.Append("\"%SystemRoot%\\System32\\ping.exe\" -n 6 127.0.0.1 >nul\r\n");
+                sb.AppendFormat(CultureInfo.InvariantCulture, "goto del_{0}\r\n", i);
+
+                sb.AppendFormat(CultureInfo.InvariantCulture, ":rm_{0}\r\n", i);
+                sb.AppendFormat(CultureInfo.InvariantCulture, "set /a R{0}=0\r\n", i);
+                sb.AppendFormat(CultureInfo.InvariantCulture, ":rmloop_{0}\r\n", i);
+                sb.AppendFormat(CultureInfo.InvariantCulture, "if not exist \"%HMT_WAIT_DEL_{0}%\" goto after_{0}\r\n", i);
+                sb.AppendFormat(CultureInfo.InvariantCulture, "rd /s /q \"%HMT_WAIT_DEL_{0}%\" >nul 2>&1\r\n", i);
+                sb.AppendFormat(CultureInfo.InvariantCulture, "if not exist \"%HMT_WAIT_DEL_{0}%\" goto after_{0}\r\n", i);
+                sb.AppendFormat(CultureInfo.InvariantCulture, "set /a R{0}+=1\r\n", i);
+                sb.AppendFormat(CultureInfo.InvariantCulture, "if %R{0}% GEQ 20 goto after_{0}\r\n", i);
+                sb.Append("\"%SystemRoot%\\System32\\ping.exe\" -n 3 127.0.0.1 >nul\r\n");
+                sb.AppendFormat(CultureInfo.InvariantCulture, "goto rmloop_{0}\r\n", i);
+                sb.AppendFormat(CultureInfo.InvariantCulture, ":after_{0}\r\n", i);
+            }
+
+            // Phase 4: Remove empty parent directories and self-delete this script
+            sb.Append("if defined HMT_EXT_DIR_1 rd \"%HMT_EXT_DIR_1%\" >nul 2>&1\r\n");
+            sb.Append("if defined HMT_EXT_DIR_2 rd \"%HMT_EXT_DIR_2%\" >nul 2>&1\r\n");
+            sb.Append("set \"SELF=%~f0\"\r\n");
+            sb.Append("(goto) 2>nul & del /f /q \"%SELF%\" >nul 2>&1");
+            if (hasDedicatedCleanupDir) {
+                sb.Append(" & rd \"%HMT_CLEANUP_DIR%\" >nul 2>&1");
+            }
+            sb.Append(" & rd \"%HMT_PROGDATA_BASE%\" >nul 2>&1 & rd \"%HMT_LOCAL_BASE%\" >nul 2>&1\r\n");
+            return sb.ToString();
+        }
 
         public static void CleanupAndExit(string appDir = null, string irmTarget = null, bool cleanupExe = false) {
             PerformBackgroundCleanupAndExit(appDir, irmTarget, cleanupExe);
@@ -34,45 +256,110 @@ namespace HMT {
 
             if (cleanupExe || !string.IsNullOrEmpty(irmTarget)) {
                 try {
+                    List<DeferredCleanupEntry> activeDeferred = new List<DeferredCleanupEntry>();
+                    lock (_deferredLock) {
+                        foreach (var entry in _deferredCleanups) {
+                            if (IsDeferredProcessRunning(entry) && Directory.Exists(entry.DirectoryPath)) {
+                                activeDeferred.Add(entry);
+                            }
+                        }
+                    }
+
                     string hmtLocalDir = string.IsNullOrEmpty(appDir)
                         ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HMT")
                         : appDir;
-                    string exePath = !string.IsNullOrEmpty(irmTarget)
-                        ? irmTarget
-                        : Process.GetCurrentProcess().MainModule.FileName;
+                    string localExtDir = Path.Combine(hmtLocalDir, "ExtPrograms");
 
-                    if (Directory.Exists(hmtLocalDir)) {
-                        try {
-                            string extPrograms = Path.Combine(hmtLocalDir, "ExtPrograms");
-                            if (Directory.Exists(extPrograms)) {
-                                Directory.Delete(extPrograms, true);
-                            }
-                        } catch { }
+                    string progData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+                    if (string.IsNullOrWhiteSpace(progData)) progData = @"C:\ProgramData";
+                    string progDataBase = Path.Combine(progData, "HatsMultitool");
+                    string progDataExtDir = Path.Combine(progDataBase, "ExtPrograms");
+
+                    string exePath = GetCurrentExecutablePath(irmTarget);
+
+                    DeleteDirectoryContentsExceptProtected(localExtDir, activeDeferred);
+                    DeleteDirectoryContentsExceptProtected(progDataExtDir, activeDeferred);
+
+                    bool hasDedicatedCleanupDir = false;
+                    string cleanupDir;
+                    try {
+                        cleanupDir = HMT.Engines.HmtSecurityPaths.GetAdminStagingDir("Cleanup");
+                        hasDedicatedCleanupDir = true;
+                    } catch {
+                        cleanupDir = Path.GetTempPath();
                     }
 
-                    try {
-                        string progData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
-                        if (string.IsNullOrWhiteSpace(progData)) progData = @"C:\ProgramData";
-                        string progDataExt = Path.Combine(progData, "HatsMultitool", "ExtPrograms");
-                        if (Directory.Exists(progDataExt)) {
-                            Directory.Delete(progDataExt, true);
-                        }
-                    } catch { }
+                    string scriptPath = Path.Combine(cleanupDir, "hmt-cleanup-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".cmd");
+                    string scriptContent = BuildCleanupScript(activeDeferred.Count, hasDedicatedCleanupDir);
+                    File.WriteAllText(scriptPath, scriptContent, new UTF8Encoding(false));
 
-                    int currentPid = Process.GetCurrentProcess().Id;
-                    string escapedExe = (exePath ?? "").Replace("'", "''");
-                    string psCleanup = string.Format(
-                        "Wait-Process -Id {0} -Timeout 5 -ErrorAction SilentlyContinue; Remove-Item -LiteralPath '{1}' -Force -ErrorAction SilentlyContinue",
-                        currentPid, escapedExe);
-                    string encodedCleanup = Convert.ToBase64String(Encoding.Unicode.GetBytes(psCleanup));
+                    string cmdPath = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+                    if (!File.Exists(cmdPath)) cmdPath = "cmd.exe";
 
                     var psi = new ProcessStartInfo {
-                        FileName = "powershell.exe",
-                        Arguments = "-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand " + encodedCleanup,
+                        FileName = cmdPath,
+                        Arguments = "/d /c \"" + scriptPath + "\"",
+                        WorkingDirectory = Environment.SystemDirectory,
                         CreateNoWindow = true,
+                        WindowStyle = ProcessWindowStyle.Hidden,
                         UseShellExecute = false
                     };
-                    Process.Start(psi);
+
+                    // Clear any inherited HMT_* cleanup variables to prevent leakage
+                    var keysToRemove = new List<string>();
+                    foreach (string key in psi.EnvironmentVariables.Keys) {
+                        if (key != null && (
+                            string.Equals(key, "HMT_EXE_PATH", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(key, "HMT_EXT_DIR_1", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(key, "HMT_EXT_DIR_2", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(key, "HMT_PROGDATA_BASE", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(key, "HMT_LOCAL_BASE", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(key, "HMT_CLEANUP_DIR", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(key, "HMT_IMMEDIATE_EXT_1", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(key, "HMT_IMMEDIATE_EXT_2", StringComparison.OrdinalIgnoreCase) ||
+                            key.StartsWith("HMT_WAIT_", StringComparison.OrdinalIgnoreCase))) {
+                            keysToRemove.Add(key);
+                        }
+                    }
+                    foreach (string key in keysToRemove) {
+                        psi.EnvironmentVariables.Remove(key);
+                    }
+
+                    if (!string.IsNullOrEmpty(exePath)) {
+                        psi.EnvironmentVariables["HMT_EXE_PATH"] = exePath;
+                    }
+                    psi.EnvironmentVariables["HMT_EXT_DIR_1"] = progDataExtDir;
+                    psi.EnvironmentVariables["HMT_EXT_DIR_2"] = localExtDir;
+                    psi.EnvironmentVariables["HMT_PROGDATA_BASE"] = progDataBase;
+                    psi.EnvironmentVariables["HMT_LOCAL_BASE"] = hmtLocalDir;
+                    if (hasDedicatedCleanupDir) {
+                        psi.EnvironmentVariables["HMT_CLEANUP_DIR"] = cleanupDir;
+                    }
+                    if (!IsPathProtectedByDeferred(progDataExtDir, activeDeferred)) {
+                        psi.EnvironmentVariables["HMT_IMMEDIATE_EXT_1"] = progDataExtDir;
+                    }
+                    if (!IsPathProtectedByDeferred(localExtDir, activeDeferred)) {
+                        psi.EnvironmentVariables["HMT_IMMEDIATE_EXT_2"] = localExtDir;
+                    }
+
+                    for (int i = 0; i < activeDeferred.Count; i++) {
+                        var entry = activeDeferred[i];
+                        string dirName = Path.GetFileName(entry.DirectoryPath);
+                        string parentDir = Path.GetDirectoryName(entry.DirectoryPath);
+                        string delName = dirName + ".cleanup-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                        string delPath = string.IsNullOrEmpty(parentDir) ? delName : Path.Combine(parentDir, delName);
+
+                        psi.EnvironmentVariables["HMT_WAIT_PID_" + i.ToString(CultureInfo.InvariantCulture)] = entry.Pid.ToString(CultureInfo.InvariantCulture);
+                        psi.EnvironmentVariables["HMT_WAIT_IMG_" + i.ToString(CultureInfo.InvariantCulture)] = entry.ImageName ?? string.Empty;
+                        psi.EnvironmentVariables["HMT_WAIT_DIR_" + i.ToString(CultureInfo.InvariantCulture)] = entry.DirectoryPath;
+                        psi.EnvironmentVariables["HMT_WAIT_DEL_NAME_" + i.ToString(CultureInfo.InvariantCulture)] = delName;
+                        psi.EnvironmentVariables["HMT_WAIT_DEL_" + i.ToString(CultureInfo.InvariantCulture)] = delPath;
+                    }
+
+                    var proc = Process.Start(psi);
+                    if (proc != null) {
+                        try { proc.Dispose(); } catch { }
+                    }
                 } catch { }
             }
 
