@@ -120,7 +120,7 @@ The publisher pin is the signer certificate's subject **CN** and **O** (`Hat's T
 
 ## 📄 License
 
-This codebase is entirely open-source under the **[GPL 3.0 License](LICENSE)**. Feel free to use, modify, and distribute the code as long as it adheres to the license terms.
+This codebase is entirely open-source under the **[GNU General Public License v3.0 or later (`GPL-3.0-or-later`)](LICENSE)** (`Copyright (C) 2026 Tyler Hatfield`). Feel free to use, modify, and distribute the code as long as it adheres to the license terms.
 
 ---
 
