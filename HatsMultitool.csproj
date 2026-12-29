@@ -22,7 +22,8 @@
     <Product>Hat's Multitool</Product>
     <Description>System Setup, Maintenance &amp; Diagnostic Utilities</Description>
     <Company>Hat's Things LLC</Company>
-    <Copyright>Copyright © 2026 Hat's Things LLC</Copyright>
+    <Copyright>Copyright © 2026 Tyler Hatfield</Copyright>
+    <PackageLicenseExpression>GPL-3.0-or-later</PackageLicenseExpression>
     <NeutralLanguage>en-US</NeutralLanguage>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
